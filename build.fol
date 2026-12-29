@@ -4,7 +4,7 @@ pro[] build(): non = {
     var build = .build();
     build.meta({
         name = "libterm",
-        version = "0.1.0",
+        version = "0.2.0",
         kind = "lib",
         description = "Embeddable terminal emulator library: VT/OSC engine, PTY session manager, and GPU/CPU renderer",
         license = "MIT",
@@ -16,20 +16,43 @@ pro[] build(): non = {
         target = "git+https://github.com/fol-libs/libbuzz.git",
         version = "tag:v0.1.0",
     });
+    build.add_dep({
+        alias = "libunic",
+        source = "git",
+        target = "git+https://github.com/fol-libs/libunic.git",
+        version = "tag:v0.1.0",
+    });
+    build.add_dep({
+        alias = "libcolr",
+        source = "git",
+        target = "git+https://github.com/fol-libs/libcolr.git",
+        version = "tag:v0.1.0",
+    });
+    build.add_dep({
+        alias = "libregx",
+        source = "git",
+        target = "git+https://github.com/fol-libs/libregx.git",
+        version = "tag:v0.1.0",
+    });
+    build.add_dep({
+        alias = "libcode",
+        source = "git",
+        target = "git+https://github.com/fol-libs/libcode.git",
+        version = "tag:v0.1.0",
+    });
+    build.add_dep({
+        alias = "libhash",
+        source = "git",
+        target = "git+https://github.com/fol-libs/libhash.git",
+        version = "tag:v0.1.0",
+    });
     var graph = build.graph();
     var target = graph.standard_target();
     var optimize = graph.standard_optimize();
     var root = graph.add_module({ name = "root", root = "src/lib.fol" });
     var lib = graph.add_static_lib({
-        name = "libterm-lib",
-        root = "src/lib.fol",
-        fol_model = "memo",
-        target = target,
-        optimize = optimize,
-    });
-    var app = graph.add_exe({
         name = "libterm",
-        root = "cmd/main.fol",
+        root = "src/lib.fol",
         fol_model = "memo",
         target = target,
         optimize = optimize,
@@ -42,12 +65,8 @@ pro[] build(): non = {
         optimize = optimize,
     });
     binds::attach(lib);
-    binds::attach(app);
     binds::attach(tests);
     build.export_module({ name = "root", module = root });
     build.export_artifact({ name = "libterm", artifact = lib });
-    graph.install(lib);
-    graph.install(app);
-    graph.add_run(app);
     return;
 };

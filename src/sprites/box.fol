@@ -1,4 +1,4 @@
-// Procedural sprite primitives, box drawing (U+2500..U+257F), and block elements (U+2580..U+259F).
+// Procedural sprite primitives and scaled box drawing (U+2500..U+257F).
 
 con SPRITE_PI: flt = 3.141592653589793;
 
@@ -318,36 +318,6 @@ fun rasterize_box_drawing_scaled(cp: int, buf: vec[u8], w: int, h: int, thin_x10
         if (r == 3) { y_r = yt1; } else {};
         out = sprite_fill_rect([mov]out, w, h, xl0, y_l, xl0 + dt, h, 255);
         out = sprite_fill_rect([mov]out, w, h, xl1, y_r, xl1 + dt, h, 255);
-    } else {};
-    return out;
-};
-
-fun rasterize_blocks(cp: int, buf: vec[u8], w: int, h: int): vec[u8] = {
-    var[mut] out: vec[u8] = [mov]buf;
-    var mx: int = w / 2;
-    var my: int = h / 2;
-    if (cp == 0x2580) { return sprite_fill_rect([mov]out, w, h, 0, 0, w, my, 255); } else {};
-    if (cp >= 0x2581 and cp <= 0x2588) {
-        var bh: int = .max(1, ((h * (cp - 0x2580)) + 4) / 8);
-        return sprite_fill_rect([mov]out, w, h, 0, h - bh, w, h, 255);
-    } else {};
-    if (cp >= 0x2589 and cp <= 0x258F) {
-        var bw: int = .max(1, ((w * (8 - (cp - 0x2588))) + 4) / 8);
-        return sprite_fill_rect([mov]out, w, h, 0, 0, bw, h, 255);
-    } else {};
-    if (cp == 0x2590) { return sprite_fill_rect([mov]out, w, h, mx, 0, w, h, 255); } else {};
-    if (cp == 0x2591) { return sprite_fill_rect([mov]out, w, h, 0, 0, w, h, 64); } else {};
-    if (cp == 0x2592) { return sprite_fill_rect([mov]out, w, h, 0, 0, w, h, 128); } else {};
-    if (cp == 0x2593) { return sprite_fill_rect([mov]out, w, h, 0, 0, w, h, 192); } else {};
-    if (cp == 0x2594) { return sprite_fill_rect([mov]out, w, h, 0, 0, w, (h + 7) / 8, 255); } else {};
-    if (cp == 0x2595) { return sprite_fill_rect([mov]out, w, h, w - ((w + 7) / 8), 0, w, h, 255); } else {};
-    if (cp >= 0x2596 and cp <= 0x259F) {
-        var quad_mask: vec[int] = { 4, 8, 1, 13, 9, 7, 11, 2, 6, 14 };
-        var m: int = quad_mask[cp - 0x2596];
-        if (.bit_and(m, 1) != 0) { out = sprite_fill_rect([mov]out, w, h, 0, 0, mx, my, 255); } else {};
-        if (.bit_and(m, 2) != 0) { out = sprite_fill_rect([mov]out, w, h, mx, 0, w, my, 255); } else {};
-        if (.bit_and(m, 4) != 0) { out = sprite_fill_rect([mov]out, w, h, 0, my, mx, h, 255); } else {};
-        if (.bit_and(m, 8) != 0) { out = sprite_fill_rect([mov]out, w, h, mx, my, w, h, 255); } else {};
     } else {};
     return out;
 };

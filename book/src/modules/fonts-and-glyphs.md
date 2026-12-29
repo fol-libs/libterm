@@ -141,14 +141,14 @@ pro[exp] extract_slug_outline(f[mut, bor]: FontFace, cp: int, style: int): slug:
 
 ## Analytical Pixel-Exact Sprites (`sprites`)
 
-Box-drawing characters, powerline arrows, and mosaic blocks rasterized through fonts frequently suffer from subpixel seams, misaligned junctions, or stroke-weight mismatch across fonts. `src/sprites/` (`lib.fol`, `box.fol`, `ext.fol`) renders them mathematically on exact pixel grids for both CPU and GPU paths.
+Box-drawing characters, powerline arrows, and mosaic blocks rasterized through fonts frequently suffer from subpixel seams, misaligned junctions, or stroke-weight mismatch across fonts. `src/sprites/` (`lib.fol`, `box.fol`, `ext.fol`) renders them mathematically on exact pixel grids for both CPU and GPU paths — delegating standard blocks (`U+2580..U+259F`), sextants (`U+1FB00..U+1FB3B`), core Powerline (`U+E0B0..U+E0BF`), and FiraCode progress (`U+EE00..U+EE0B`) to `libbuzz/sprites`, while retaining `libterm`-specific scaled box drawing, wedges, Unicode skip-table octants, Braille, Powerline extras, and analytical GPU shader encoding.
 
 ### API
 
 ```fol
 fun[exp] sprite_has(cp: int): bol
-fun[exp] sprite_rasterize_u8(cp: int, w: int, h: int): vec[u8]
-fun[exp] sprite_rasterize_u8_scaled(
+pro[exp] sprite_rasterize_u8(cp: int, w: int, h: int): vec[u8]
+pro[exp] sprite_rasterize_u8_scaled(
     cp: int, w: int, h: int,
     thin_x10: int, norm_x10: int, thick_x10: int,
 ): vec[u8]

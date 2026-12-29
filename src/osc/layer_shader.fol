@@ -59,7 +59,7 @@ fun[exp] parse_osc44205(body: str): OscLayerShaderCmd = {
                 out.layer_ref = v;
             } else if (k == "src" or k == "glsl") {
                 if (is_valid_base64(v)) {
-                    out.src = std::codec::base64_decode(v);
+                    out.src = base64_decode(v);
                 } else {
                     out.src = v;
                 };

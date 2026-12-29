@@ -1,6 +1,10 @@
 // Pure-FOL curated Unicode/emoji catalog, U+XXXX parser, UTF-8 encoder, and search.
 
 use std: pkg = {"std"};
+use uscalar: pkg = {"libunic/scalar"};
+use uutf8: pkg = {"libunic/utf8"};
+use cmath: pkg = {"libcolr/math"};
+use cmodel: pkg = {"libcolr/model"};
 
 fun uni_hex_val(b: int): int = {
     if (b >= 48 and b <= 57) { return b - 48; } else {};
@@ -64,28 +68,11 @@ fun[exp] unicode_parse_hex(query: str): int = {
 };
 
 fun[exp] unicode_encode_utf8(cp: int): str = {
-    if (cp < 0 or cp > 1114111 or (cp >= 55296 and cp <= 57343)) { return ""; } else {};
-    var[mut] bs: vec[u8] = {};
-    if (cp < 128) {
-        bs.push(uni_u8(cp));
-    } else {
-        if (cp < 2048) {
-            bs.push(uni_u8(192 + .shr(cp, 6)));
-            bs.push(uni_u8(128 + .bit_and(cp, 63)));
-        } else {
-            if (cp < 65536) {
-                bs.push(uni_u8(224 + .shr(cp, 12)));
-                bs.push(uni_u8(128 + .bit_and(.shr(cp, 6), 63)));
-                bs.push(uni_u8(128 + .bit_and(cp, 63)));
-            } else {
-                bs.push(uni_u8(240 + .shr(cp, 18)));
-                bs.push(uni_u8(128 + .bit_and(.shr(cp, 12), 63)));
-                bs.push(uni_u8(128 + .bit_and(.shr(cp, 6), 63)));
-                bs.push(uni_u8(128 + .bit_and(cp, 63)));
-            };
-        };
-    };
-    return .str_from_bytes(bs);
+    if (cp < 0 or cp > 1114111) { return ""; } else {};
+    var ucp: u32 = uscalar::to_u32(cp);
+    if (not uscalar::is_valid_scalar(ucp)) { return ""; } else {};
+    if (cp < 128) { return .byte_to_str(cp); } else {};
+    return uutf8::encode_cp(ucp);
 };
 
 fun[exp] unicode_format_cp(cp: int): str = {

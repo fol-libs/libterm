@@ -135,7 +135,7 @@ fun (Screen[bor])row_ascii_line_composited(row: int): str = {
     return .str_from_bytes(out);
 };
 
-fun (Screen[bor])find_custom_link_span(line: str, col: int): vec[int] = {
+pro (Screen[bor])find_custom_link_span(line: str, col: int): vec[int] = {
     var pats: vec[str] = self.url_opts.link_patterns;
     var pn: int = .len(pats);
     if (pn == 0 or col < 0 or col >= .len(line)) { return {}; } else {};
@@ -240,7 +240,7 @@ fun (Screen[bor])resolve_clickable_path(raw: str): str = {
     return "./" + raw;
 };
 
-fun (Screen[bor])wrapped_url_at(col: int, row: int): WrappedUrlHit = {
+pro (Screen[bor])wrapped_url_at(col: int, row: int): WrappedUrlHit = {
     var miss: WrappedUrlHit = { found = false, url = "", row_c0 = 0, row_c1 = 0 - 1 };
     if (col < 0 or col >= self.cols or row < 0 or row >= self.rows) { return miss; } else {};
     var[mut] total_rows: int = self.rows;
@@ -291,7 +291,7 @@ fun (Screen[bor])wrapped_url_at(col: int, row: int): WrappedUrlHit = {
     return { found = true, url = u, row_c0 = rc0, row_c1 = rc1 };
 };
 
-fun[exp] (Screen[bor])remote_uri_at(col: int, row: int): str = {
+pro[exp] (Screen[bor])remote_uri_at(col: int, row: int): str = {
     var u: str = self.url_at(col, row);
     if (.len(u) == 0) { return ""; } else {};
     var items: vec[osc::DndUriItem] = osc::parse_uri_list_items(u);
@@ -299,7 +299,7 @@ fun[exp] (Screen[bor])remote_uri_at(col: int, row: int): str = {
     return "";
 };
 
-fun[exp] (Screen[bor])file_path_at(col: int, row: int, local_home: str): str = {
+pro[exp] (Screen[bor])file_path_at(col: int, row: int, local_home: str): str = {
     var u: str = self.url_at(col, row);
     if (.len(u) == 0) { return ""; } else {};
     if (std::strn::starts_with(u, "mailto:")) { return ""; } else {};
@@ -314,7 +314,7 @@ fun[exp] (Screen[bor])file_path_at(col: int, row: int, local_home: str): str = {
     return osc::resolve_knot_path(u, dir, home);
 };
 
-fun[exp] (Screen[bor])url_at(col: int, row: int): str = {
+pro[exp] (Screen[bor])url_at(col: int, row: int): str = {
     if (col >= 0 and col < self.cols and row >= 0 and row < self.rows) {
         var[mut] eff_lid: int = 0;
         var[mut] occluded: bol = false;

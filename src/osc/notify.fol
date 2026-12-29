@@ -384,7 +384,7 @@ pro[exp] (NotifyState[mut, bor])feed_osc99(body: str, use_bel: bol): str = {
 
     var[mut] decoded_str: str = payload;
     if (enc_b64 and ptype != "icon") {
-        decoded_str = std::codec::base64_decode(payload);
+        decoded_str = base64_decode(payload);
     } else {};
     if (ptype == "title") { ev.title = ev.title + decoded_str; } else {};
     if (ptype == "body") { ev.body = ev.body + decoded_str; } else {};

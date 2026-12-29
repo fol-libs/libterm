@@ -1,4 +1,6 @@
-// Procedural sprite rasterizer for braille, sextants, wedges, octants, progress, and powerline.
+// Procedural sprite rasterizer delegating blocks, sextants, core powerline, and progress to libbuzz.
+
+use bsprites: pkg = {"libbuzz/sprites"};
 
 fun rasterize_braille(cp: int, buf: vec[u8], w: int, h: int): vec[u8] = {
     var[mut] out: vec[u8] = [mov]buf;
@@ -25,25 +27,6 @@ fun rasterize_braille(cp: int, buf: vec[u8], w: int, h: int): vec[u8] = {
             if (bx[b] != 0) { px = cx1; } else {};
             var py: int = ys[by[b]];
             out = sprite_fill_rect([mov]out, w, h, px, py, px + dw, py + dh, 255);
-        } else {};
-        b = b + 1;
-    };
-    return out;
-};
-
-fun rasterize_sextant(cp: int, buf: vec[u8], w: int, h: int): vec[u8] = {
-    var[mut] out: vec[u8] = [mov]buf;
-    var[mut] m: int = (cp - 0x1FB00) + 1;
-    if (m >= 0x15) { m = m + 1; } else {};
-    if (m >= 0x2A) { m = m + 1; } else {};
-    var xs: vec[int] = { 0, w / 2, w };
-    var ys: vec[int] = { 0, h / 3, (h * 2) / 3, h };
-    var[mut] b: int = 0;
-    loop (b < 6) {
-        if (.bit_and(m, .shl(1, b)) != 0) {
-            var col: int = .bit_and(b, 1);
-            var row: int = .shr(b, 1);
-            out = sprite_fill_rect([mov]out, w, h, xs[col], ys[row], xs[col + 1], ys[row + 1], 255);
         } else {};
         b = b + 1;
     };
@@ -158,109 +141,15 @@ fun rasterize_octant(cp: int, buf: vec[u8], w: int, h: int): vec[u8] = {
     return out;
 };
 
-fun rasterize_progress(cp: int, buf: vec[u8], w: int, h: int): vec[u8] = {
-    var[mut] out: vec[u8] = [mov]buf;
-    if (cp >= 0xEE00 and cp <= 0xEE05) {
-        var py: int = .max(1, h / 6);
-        var bt: int = .max(1, h / 12);
-        var gap: int = bt;
-        var filled: bol = cp >= 0xEE03;
-        var part: int = (cp - 0xEE00) % 3;
-        out = sprite_fill_rect([mov]out, w, h, 0, py, w, py + bt, 255);
-        out = sprite_fill_rect([mov]out, w, h, 0, (h - py) - bt, w, h - py, 255);
-        if (part == 0) { out = sprite_fill_rect([mov]out, w, h, 0, py, bt, h - py, 255); } else {};
-        if (part == 2) { out = sprite_fill_rect([mov]out, w, h, w - bt, py, w, h - py, 255); } else {};
-        if (filled) {
-            var[mut] ix0: int = 0;
-            if (part == 0) { ix0 = bt + gap; } else {};
-            var[mut] ix1: int = w;
-            if (part == 2) { ix1 = (w - bt) - gap; } else {};
-            var[mut] iy0: int = py + bt + gap;
-            var[mut] iy1: int = ((h - py) - bt) - gap;
-            if (iy1 <= iy0) {
-                iy0 = py + bt;
-                iy1 = (h - py) - bt;
-            } else {};
-            out = sprite_fill_rect([mov]out, w, h, ix0, iy0, ix1, iy1, 255);
-        } else {};
-        return out;
-    } else {};
-    if (cp >= 0xEE06 and cp <= 0xEE0B) {
-        var cx: flt = .int_to_flt(w) * 0.5;
-        var cy: flt = .int_to_flt(h) * 0.5;
-        var r: flt = sprite_fmin(cx, cy) * 0.72;
-        var hw: flt = sprite_fmax(0.8, r * 0.22);
-        var a0: flt = .int_to_flt(cp - 0xEE06) * (SPRITE_PI / 3.0);
-        var two_pi: flt = 2.0 * SPRITE_PI;
-        var sweep: flt = two_pi / 3.0;
-        var[mut] y: int = 0;
-        loop (y < h) {
-            var dy: flt = (.int_to_flt(y) + 0.5) - cy;
-            var row: int = y * w;
-            var[mut] x: int = 0;
-            loop (x < w) {
-                var dx: flt = (.int_to_flt(x) + 0.5) - cx;
-                var dist: flt = .flt_abs(.hypot(dx, dy) - r);
-                if (dist <= hw + 1.0) {
-                    var[mut] ang: flt = .atan2(dy, dx) - a0;
-                    loop (ang < 0.0) { ang = ang + two_pi; };
-                    loop (ang >= two_pi) { ang = ang - two_pi; };
-                    if (ang <= sweep) {
-                        var v: int = sprite_cov_byte((hw + 0.5) - dist);
-                        var idx: int = row + x;
-                        if (v > sprite_int(out[idx])) { out[idx] = sprite_u8(v); } else {};
-                    } else {};
-                } else {};
-                x = x + 1;
-            };
-            y = y + 1;
-        };
-    } else {};
-    return out;
-};
-
-fun rasterize_powerline(cp: int, buf: vec[u8], w: int, h: int): vec[u8] = {
+fun rasterize_powerline_extra(cp: int, buf: vec[u8], w: int, h: int): vec[u8] = {
     var[mut] out: vec[u8] = [mov]buf;
     var fw: flt = .int_to_flt(w);
     var fh: flt = .int_to_flt(h);
     var[mut] hw: flt = 0.6;
     if (h >= 24) { hw = 1.0; } else {};
 
-    if (cp == 0xE0B0 or cp == 0xE0B2) {
-        var left_dir: bol = cp == 0xE0B2;
-        var half_h: flt = fh * 0.5;
-        var[mut] y: int = 0;
-        loop (y < h) {
-            var py: flt = .int_to_flt(y) + 0.5;
-            var edge: flt = (1.0 - (.flt_abs(py - half_h) / half_h)) * fw;
-            var row: int = y * w;
-            var[mut] x: int = 0;
-            loop (x < w) {
-                var[mut] px: flt = .int_to_flt(x) + 0.5;
-                if (left_dir) { px = fw - px; } else {};
-                var v: int = sprite_cov_byte((edge - px) + 0.5);
-                var idx: int = row + x;
-                if (v > sprite_int(out[idx])) { out[idx] = sprite_u8(v); } else {};
-                x = x + 1;
-            };
-            y = y + 1;
-        };
-        return out;
-    } else {};
-    if (cp == 0xE0B1 or cp == 0xE0B3) {
-        var[mut] x0: flt = fw;
-        var[mut] x1: flt = 0.0;
-        if (cp == 0xE0B1) {
-            x0 = 0.0;
-            x1 = fw;
-        } else {};
-        out = sprite_draw_aa_seg([mov]out, w, h, x0, 0.0, x1, fh * 0.5, hw);
-        return sprite_draw_aa_seg([mov]out, w, h, x1, fh * 0.5, x0, fh, hw);
-    } else {};
-    if (cp == 0xE0B4 or cp == 0xE0B6 or cp == 0xE0D6 or cp == 0xE0D7 or cp == 0xE0B5 or cp == 0xE0B7) {
-        var outline: bol = cp == 0xE0B5 or cp == 0xE0B7;
-        var right_cap: bol = cp == 0xE0B4 or cp == 0xE0D7 or cp == 0xE0B5;
-        var invert: bol = cp == 0xE0D6 or cp == 0xE0D7;
+    if (cp == 0xE0D6 or cp == 0xE0D7) {
+        var right_cap: bol = cp == 0xE0D7;
         var rx: flt = fw;
         var ry: flt = fh * 0.5;
         var rmin: flt = sprite_fmin(rx, ry);
@@ -274,10 +163,7 @@ fun rasterize_powerline(cp: int, buf: vec[u8], w: int, h: int): vec[u8] = {
             loop (x < w) {
                 var dx: flt = ((.int_to_flt(x) + 0.5) - cx) / rx;
                 var r: flt = .hypot(dx, dy);
-                var[mut] cov: flt = ((1.0 - r) * rmin) + 0.5;
-                if (invert) { cov = ((r - 1.0) * rmin) + 0.5; } else {};
-                if (outline) { cov = (hw + 0.5) - (.flt_abs(r - 1.0) * rmin); } else {};
-                var v: int = sprite_cov_byte(cov);
+                var v: int = sprite_cov_byte(((r - 1.0) * rmin) + 0.5);
                 var idx: int = row + x;
                 if (v > sprite_int(out[idx])) { out[idx] = sprite_u8(v); } else {};
                 x = x + 1;
@@ -285,32 +171,6 @@ fun rasterize_powerline(cp: int, buf: vec[u8], w: int, h: int): vec[u8] = {
             y = y + 1;
         };
         return out;
-    } else {};
-    if (cp == 0xE0B8 or cp == 0xE0BA or cp == 0xE0BC or cp == 0xE0BE) {
-        var inv_len: flt = 1.0 / .hypot(fw, fh);
-        var[mut] y: int = 0;
-        loop (y < h) {
-            var py: flt = .int_to_flt(y) + 0.5;
-            var row: int = y * w;
-            var[mut] x: int = 0;
-            loop (x < w) {
-                var px: flt = .int_to_flt(x) + 0.5;
-                var[mut] sd: flt = ((fh * px) - (fw * py)) * inv_len;
-                if (cp == 0xE0B8) { sd = ((fw * py) - (fh * px)) * inv_len; } else {};
-                if (cp == 0xE0BA) { sd = (((fh * px) + (fw * py)) - (fw * fh)) * inv_len; } else {};
-                if (cp == 0xE0BC) { sd = (((fw * fh) - (fh * px)) - (fw * py)) * inv_len; } else {};
-                var v: int = sprite_cov_byte(sd + 0.5);
-                var idx: int = row + x;
-                if (v > sprite_int(out[idx])) { out[idx] = sprite_u8(v); } else {};
-                x = x + 1;
-            };
-            y = y + 1;
-        };
-        return out;
-    } else {};
-    if (cp == 0xE0B9 or cp == 0xE0BB or cp == 0xE0BD or cp == 0xE0BF) {
-        if (cp == 0xE0B9 or cp == 0xE0BF) { return sprite_draw_aa_seg([mov]out, w, h, 0.0, 0.0, fw, fh, hw); } else {};
-        return sprite_draw_aa_seg([mov]out, w, h, 0.0, fh, fw, 0.0, hw);
     } else {};
     if (cp >= 0xE0C0 and cp <= 0xE0C3) {
         var left_dir: bol = cp == 0xE0C2 or cp == 0xE0C3;
@@ -448,21 +308,34 @@ fun[exp] analytical_encode(cp: int): int = {
     return 0;
 };
 
-fun[exp] sprite_rasterize_u8_scaled(cp: int, w: int, h: int, thin_x10: int, norm_x10: int, thick_x10: int): vec[u8] = {
+pro[exp] sprite_rasterize_u8_scaled(cp: int, w: int, h: int, thin_x10: int, norm_x10: int, thick_x10: int): vec[u8] = {
     if (w < 1 or h < 1) { return {}; } else {};
-    var buf: vec[u8] = sprite_zero_u8(w * h);
+    var[mut] buf: vec[u8] = sprite_zero_u8(w * h);
     if (not sprite_has(cp)) { return buf; } else {};
     if (cp >= 0x2500 and cp <= 0x257F) { return rasterize_box_drawing_scaled(cp, [mov]buf, w, h, thin_x10, norm_x10, thick_x10); } else {};
-    if (cp >= 0x2580 and cp <= 0x259F) { return rasterize_blocks(cp, [mov]buf, w, h); } else {};
+    if (cp >= 0x2580 and cp <= 0x259F) {
+        bsprites::rasterize_block([mut, bor]buf, cp, w, h);
+        return buf;
+    } else {};
     if (cp >= 0x2800 and cp <= 0x28FF) { return rasterize_braille(cp, [mov]buf, w, h); } else {};
-    if (cp >= 0x1FB00 and cp <= 0x1FB3B) { return rasterize_sextant(cp, [mov]buf, w, h); } else {};
+    if (cp >= 0x1FB00 and cp <= 0x1FB3B) {
+        bsprites::rasterize_legacy([mut, bor]buf, cp, w, h);
+        return buf;
+    } else {};
     if (cp >= 0x1FB3C and cp <= 0x1FB6F) { return rasterize_wedge(cp, [mov]buf, w, h); } else {};
     if (cp >= 0x1CD00 and cp <= 0x1CDE5) { return rasterize_octant(cp, [mov]buf, w, h); } else {};
-    if (cp >= 0xEE00 and cp <= 0xEE0B) { return rasterize_progress(cp, [mov]buf, w, h); } else {};
+    if (cp >= 0xEE00 and cp <= 0xEE0B) {
+        bsprites::rasterize_progress([mut, bor]buf, cp, w, h);
+        return buf;
+    } else {};
+    if (cp >= 0xE0B0 and cp <= 0xE0BF) {
+        bsprites::rasterize_powerline([mut, bor]buf, cp, w, h);
+        return buf;
+    } else {};
     if (sprite_has_ext(cp)) { return rasterize_ext(cp, [mov]buf, w, h); } else {};
-    return rasterize_powerline(cp, [mov]buf, w, h);
+    return rasterize_powerline_extra(cp, [mov]buf, w, h);
 };
 
-fun[exp] sprite_rasterize_u8(cp: int, w: int, h: int): vec[u8] = {
+pro[exp] sprite_rasterize_u8(cp: int, w: int, h: int): vec[u8] = {
     return sprite_rasterize_u8_scaled(cp, w, h, 1, 10, 15);
 };

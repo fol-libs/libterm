@@ -2,14 +2,14 @@
 
 ## Test Architecture
 
-`libterm` ships a **47-test** suite compiled as `libterm-test` (`test/main.fol`), covering the VT engine, PTY session lifecycle, font rasterization, CPU RGBA/PNG rendering, and live Mesa GLES 3.0 embedded FBO rendering.
+`libterm` ships a **53-test** suite compiled as `libterm-test` (`test/main.fol`), covering the VT engine, PTY session lifecycle, font rasterization, CPU RGBA/PNG rendering, live Mesa GLES 3.0 embedded FBO rendering, and all six `fol-libs` integrations.
 
 | Test File | Count | Coverage |
 |---|---|---|
 | `test/main.fol` | 1 | Top-level library smoke & `VERSION` export check |
-| `test/vt_tests.fol` | 13 | VT500 parser, SGR truecolor/underline, `DECSTBM`/`DECLRMM`, alt screen `?1049`, DA1/DA2/XTVERSION, Kitty keyboard stack, Sixel, ReGIS, Kitty graphics APC, and OSC 44xxx (`44000`, `44001`, `44100`, `44105`, `44200`–`44205`, `44300`, `44500`–`44800`) |
+| `test/vt_tests.fol` | 17 | VT500 parser, SGR truecolor/underline, `DECSTBM`/`DECLRMM`, alt screen `?1049`, DA1/DA2/XTVERSION, Kitty keyboard stack, Sixel, ReGIS, Kitty graphics APC, OSC 44xxx (`44000`–`44800`), plus `libunic` width/BiDi, `libcolr` OKLab/OKLCH tones, `libregx` regex/ReDoS safety, and `libcode` Base64 |
 | `test/session_tests.fol` | 9 | Real PTY spawn (`session::spawn`), `pty_fd` non-blocking read, resize + `?2048` in-band resize, `?2026` 250 ms sync timeout in `tick`, OSC 7 CWD `%XX` decoding, OSC 8 URL / OSC 22 pointer / OSC 52 clipboard events, `apply_palette`, and clean `EVENT_CHILD_EXIT` |
-| `test/render_tests.fol` | 24 | **3 `pfont` tests** (face open/fallback, shaping, metrics), **4 CPU RGBA8 & PNG tests** (`render_screen_rgba`, `render_screen_rgba_media`, `encode_rgba_png`, `write_png_file`), and **17 live Mesa GLES 3.0 embedded FBO tests** |
+| `test/render_tests.fol` | 26 | **3 `pfont` tests** (face open/fallback, shaping, metrics), **6 CPU RGBA8, `libhash` PNG CRC32/Adler32 & `libbuzz/sprites` tests**, and **17 live Mesa GLES 3.0 embedded FBO tests** |
 
 ### Live Mesa GLES 3.0 Embedded FBO Verification
 
@@ -33,7 +33,7 @@ In addition to the unit suite, integration verification builds an external consu
 From the repository root, `.make.lua` defines the standard `oslo make` recipes:
 
 ```sh
-# Full CI verification pipeline: format check -> compile check -> 47-test suite
+# Full CI verification pipeline: format check -> compile check -> 53-test suite
 oslo make verify
 
 # Individual steps:
@@ -41,9 +41,8 @@ oslo make fmt-check
 oslo make check
 oslo make test
 
-# Build and run the diagnostic CLI self-test:
-oslo make build
-oslo make run -- selftest
+# Run the suite in release profile:
+oslo make test-release
 ```
 
 ---
@@ -56,7 +55,8 @@ oslo make run -- selftest
 - **Paul Williams** — DEC VT500-series state machine specification (`vt100.net`) informing `src/vt/`.
 - **Kovid Goyal & Kitty contributors** — Kitty Keyboard Protocol, Kitty Graphics Protocol (`src/kitty/`), Kitty Color Protocol (OSC 21), Kitty Text Sizing (OSC 66), and Desktop Notifications (OSC 99).
 - **Mitchell Hashimoto & Ghostty contributors** — Synchronized output (`?2026`), in-band resize (`?2048`), color-scheme reporting (`?2031`), and Shadertoy-compatible terminal post-processing shader conventions (`src/gpu/post.fol`).
-- **FreeType, Fontconfig, HarfBuzz & `libbuzz`** — Font discovery, OpenType shaping, variable font axes, and glyph rasterization powering `src/pfont/`.
+- **FreeType, Fontconfig, HarfBuzz & `libbuzz`** — Font discovery, OpenType shaping, variable font axes, glyph rasterization, and shared terminal sprites powering `src/pfont/` and `src/sprites/`.
+- **`fol-libs` (`libunic`, `libcolr`, `libregx`, `libcode`, `libhash`)** — Pure-FOL Unicode 16.0.0 tables & UAX #9 BiDi, OKLab/OKLCH color science, linear-time regex engine, RFC 4648 Base64 codecs, and slicing-by-8 CRC32/Adler32 checksums.
 - **OpenType `COLR` v1 / `CPAL` & Unicode Consortium** — Vector color glyph tables (`src/colrv1/`), Unicode grapheme clusters (`?2027`), and Symbols for Legacy Computing (`src/sprites/`).
 - **Mesa 3D, libdrm, GBM, zlib & libjpeg-turbo** — EGL/GLES 3.0+, DMA-BUF/syncobj scanout, zlib inflation, and JPEG decoding.
 - **FOL Language & Standard Library** — Systems language, build graph, and inline assembly integration powering the entire library.

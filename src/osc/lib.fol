@@ -1,4 +1,6 @@
 use std: pkg = {"std"};
+use lcode: pkg = {"libcode"};
+use b64: pkg = {"libcode/base64"};
 
 con[exp] ACT_NONE: int = 0;
 con[exp] ACT_TITLE: int = 1;

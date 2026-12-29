@@ -85,10 +85,10 @@ Managed by [oslo](https://github.com/termworks/oslo) (`.make.lua`) and Nix (`fla
 
 ```sh
 nix develop --accept-flake-config
-oslo make check     # typecheck and verify sources
-oslo make test      # run VT, PTY session, and CPU/GLES3 render test suites
-oslo make verify    # fmt-check + check + test
-oslo make build     # build static library + companion CLI
+oslo make check        # typecheck and verify sources
+oslo make test         # run VT, PTY session, and CPU/GLES3 render test suites
+oslo make test-release # run the full test suite in release profile
+oslo make verify       # fmt-check + check + test
 ```
 
 ## License

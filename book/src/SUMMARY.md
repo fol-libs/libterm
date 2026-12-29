@@ -25,8 +25,7 @@
 - [OSC 44xxx Extended Protocol Specification](specs/osc44xxx-spec.md)
 - [Host Embedding Guide (`surf` & `term`)](specs/embedding-guide.md)
 
-# Tooling & Reference
+# Reference
 
-- [Diagnostic CLI (`libterm`)](cli.md)
 - [Complete API & Module Index](reference/api-index.md)
 - [Testing, Verification & Acknowledgments](reference/testing-and-acknowledgments.md)

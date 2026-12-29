@@ -98,37 +98,8 @@ fun gp_parse_hex_rgb(s: str): int = {
     return acc;
 };
 
-fun gp_b64_val(b: int): int = {
-    if (b >= 65 and b <= 90) { return b - 65; } else {};
-    if (b >= 97 and b <= 122) { return 26 + (b - 97); } else {};
-    if (b >= 48 and b <= 57) { return 52 + (b - 48); } else {};
-    if (b == 43 or b == 45) { return 62; } else {};
-    if (b == 47 or b == 95) { return 63; } else {};
-    return 0 - 1;
-};
-
 fun gp_decode_b64(s: str): vec[u8] = {
-    var bs: vec[u8] = .str_bytes(s);
-    var n: int = .len(bs);
-    var[mut] out: vec[u8] = {};
-    var[mut] acc: int = 0;
-    var[mut] bits: int = 0;
-    var[mut] i: int = 0;
-    loop (i < n) {
-        var b: int = .widen(bs[i]);
-        if (b == 61) { break; } else {};
-        var v: int = gp_b64_val(b);
-        if (v >= 0) {
-            acc = .bit_or(.shl(acc, 6), v);
-            bits = bits + 6;
-            if (bits >= 8) {
-                bits = bits - 8;
-                out.push(.narrow(.bit_and(.shr(acc, bits), 255)) || 0);
-            } else {};
-        } else {};
-        i = i + 1;
-    };
-    return out;
+    return osc::base64_decode_u8(s);
 };
 
 fun gp_skip_ws(bs[bor]: vec[u8], pos: int): int = {

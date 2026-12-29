@@ -260,5 +260,69 @@ pro[exp] run_vt_tests(): int = {
         and .len(ctrl_qmark) == 1 and ctrl_qmark[0] == 127
     );
 
+    // 12. libunic width, UTF-8 encoding, and BiDi mirroring.
+    var w_ascii: int = vt::char_width(65);
+    var w_cjk: int = vt::char_width(0x4E2D);
+    var w_comb: int = vt::char_width(0x0301);
+    var w_emoji: int = vt::char_width(0x1F600);
+    var u_enc: str = app::unicode_encode_utf8(0x1F600);
+    var bidi_mir: vec[int] = { 0x05D0, 40, 0x05D1, 41 };
+    var bm_mir: vt::BidiRowMap = vt::bidi_reorder_cps([bor]bidi_mir);
+    bad = bad + expect_true(
+        "libunic char_width, UTF-8 encoding, and BiDi mirrored brackets work",
+        w_ascii == 1 and w_cjk == 2 and w_comb == 0 and w_emoji == 2
+        and .len(u_enc) == 4
+        and vt::bidi_mirror_cp(40) == 41 and vt::bidi_mirror_cp(41) == 40
+        and bm_mir.active and bm_mir.mirror[0] == 1 and bm_mir.mirror[1] == 0
+        and bm_mir.mirror[2] == 1 and bm_mir.mirror[3] == 0
+    );
+
+    // 13. libcolr OKLab/OKLCH color tone ramps and endpoints.
+    var t_white: int = vt::apply_color_tone(0x3B82F6, 1, vt::TONE_MODE_OKLAB);
+    var t_black: int = vt::apply_color_tone(0x3B82F6, 256, vt::TONE_MODE_OKLAB);
+    var t_lch_hi: int = vt::apply_color_tone(0x3B82F6, 33, vt::TONE_MODE_OKLCH);
+    var t_lch_lo: int = vt::apply_color_tone(0x3B82F6, 225, vt::TONE_MODE_OKLCH);
+    bad = bad + expect_true(
+        "libcolr OKLab/OKLCH tone ramp hits white/black endpoints and preserves lightness order",
+        t_white == 0xFFFFFF and t_black == 0x000000 and t_lch_hi > t_lch_lo
+    );
+
+    // 14. libregx regex engine (case-insensitive, anchors, invalid pattern, linear ReDoS safety, nullable patterns).
+    var rx1: vt::RegexProg = vt::regex_compile("err(or|no)?\\s+[0-9]+", true);
+    var rs1: vec[int] = sbytes("warn ERROR   404 ok");
+    var rh1: vec[int] = vt::regex_find_all([bor]rx1, [bor]rs1, 8);
+    var rx_bad: vt::RegexProg = vt::regex_compile("[unterminated", false);
+    var rx_evil: vt::RegexProg = vt::regex_compile("(a+)+b", false);
+    var rs_evil: vec[int] = sbytes("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    var rh_evil: vec[int] = vt::regex_find_at([bor]rx_evil, [bor]rs_evil, 0);
+    var rx_null1: vt::RegexProg = vt::regex_compile("(a*)*", false);
+    var rx_null2: vt::RegexProg = vt::regex_compile("()*", false);
+    var rs_null: vec[int] = sbytes("aaab");
+    var rh_null1: vec[int] = vt::regex_find_all([bor]rx_null1, [bor]rs_null, 4);
+    var rh_null2: vec[int] = vt::regex_find_all([bor]rx_null2, [bor]rs_null, 4);
+    bad = bad + expect_true(
+        "libregx matches groups/classes, rejects bad patterns, and handles ReDoS and nullable patterns",
+        rx1.valid and .len(rh1) == 2 and rh1[0] == 5 and rh1[1] == 11
+        and (not rx_bad.valid)
+        and rx_evil.valid and .len(rh_evil) == 0
+        and rx_null1.valid and .len(rh_null1) == 2 and rh_null1[1] == 3
+        and rx_null2.valid and .len(rh_null2) == 0
+    );
+
+    // 15. libcode Base64 encode/decode/unpadded/URL-safe and OSC 52 validation.
+    var b64_enc: str = osc::base64_encode("hello world!");
+    var b64_unp: str = osc::base64_encode_unpadded("hi");
+    var b64_dec: str = osc::base64_decode(b64_enc);
+    var b64_url: vec[int] = osc::base64_decode_bytes("-_8");
+    var clip_ok: osc::ClipboardCmd = osc::parse_osc52("c;" + b64_enc);
+    var clip_bad: osc::ClipboardCmd = osc::parse_osc52("c;***invalid***");
+    bad = bad + expect_true(
+        "libcode Base64 standard/unpadded/URL-safe round-trips and OSC 52 rejects invalid payload",
+        b64_enc == "aGVsbG8gd29ybGQh" and b64_unp == "aGk" and b64_dec == "hello world!"
+        and .len(b64_url) == 2 and b64_url[0] == 0xFB and b64_url[1] == 0xFF
+        and clip_ok.op == osc::CLIP_OP_WRITE and clip_ok.text == "hello world!"
+        and clip_bad.op == 0
+    );
+
     return bad;
 };

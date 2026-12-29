@@ -76,7 +76,7 @@ fun[exp] parse_toast_anchor(s: str): int = {
 
 fun toast_maybe_b64(s: str, use_b64: bol): str = {
     if (use_b64 and .len(s) > 0 and std::strn::find(s, " ") < 0 and is_valid_base64(s)) {
-        return std::codec::base64_decode(s);
+        return base64_decode(s);
     } else {};
     return s;
 };

@@ -191,7 +191,7 @@ fun menu_bool(vl: str): bol = {
 
 fun menu_maybe_b64(s: str, use_b64: bol): str = {
     if (use_b64 and .len(s) > 0 and is_valid_base64(s)) {
-        return std::codec::base64_decode(s);
+        return base64_decode(s);
     } else {};
     return s;
 };
@@ -373,7 +373,7 @@ fun[exp] parse_osc44500(body: str): OscMenuCmd = {
         } else {};
     };
     if (.len(out.data) > 0 and is_valid_base64(out.data)) {
-        out.data = std::codec::base64_decode(out.data);
+        out.data = base64_decode(out.data);
     } else {};
     if (not out.has_anchor) {
         if (out.kind == MENU_KIND_CONFIRM or out.kind == MENU_KIND_INPUT or out.kind == MENU_KIND_FORM or out.kind == MENU_KIND_PROGRESS or out.kind == MENU_KIND_COLOR or out.kind == MENU_KIND_DATE or out.kind == MENU_KIND_MESSAGE) {

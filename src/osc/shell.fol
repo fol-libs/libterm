@@ -164,7 +164,7 @@ fun[exp] parse_osc1337_user_var(body: str): UserVarCmd = {
     } else {};
     var key: str = std::strn::sub(rest, 0, eq);
     var b64: str = std::strn::sub(rest, eq + 1, .len(rest) - eq - 1);
-    var out: UserVarCmd = { valid = true, key = key, val = std::codec::base64_decode(b64) };
+    var out: UserVarCmd = { valid = true, key = key, val = base64_decode(b64) };
     return out;
 };
 
@@ -223,7 +223,7 @@ fun[exp] parse_osc1337_file(body: str): ItermFileCmd = {
             if (k == "width") { out.width_spec = v; } else {};
             if (k == "height") { out.height_spec = v; } else {};
             if (k == "preserveAspectRatio") { out.preserve_aspect = (v != "0"); } else {};
-            if (k == "name") { out.name = std::codec::base64_decode(v); } else {};
+            if (k == "name") { out.name = base64_decode(v); } else {};
         } else {};
         i = i + 1;
     };

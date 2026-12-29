@@ -4,6 +4,14 @@ use osc: loc = {"../osc"};
 use kitty: loc = {"../kitty"};
 use shooks: loc = {"../app/hooks"};
 use slug: loc = {"../slug"};
+use uscalar: pkg = {"libunic/scalar"};
+use uwidth: pkg = {"libunic/width"};
+use ugrapheme: pkg = {"libunic/grapheme"};
+use ubidi: pkg = {"libunic/bidi"};
+use cmath: pkg = {"libcolr/math"};
+use cmodel: pkg = {"libcolr/model"};
+use rx: pkg = {"libregx"};
+use rx_re: pkg = {"libregx/regex"};
 use vts: asm = {"vt_simd.asm"};
 
 con[exp] FLAG_BOLD: int = 1;

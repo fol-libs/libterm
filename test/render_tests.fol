@@ -234,6 +234,35 @@ pro[exp] run_render_tests(): int = {
 
     var png: vec[u8] = render::encode_rgba_png([bor]frame.pixels, frame.width, frame.height, false);
     bad = bad + rt_check("PNG encoder emits valid PNG signature and payload", rt_png_header_valid([bor]png));
+    var png_2x2_px: vec[u8] = {
+        255, 0, 0, 255, 0, 255, 0, 255,
+        0, 0, 255, 255, 255, 255, 255, 255,
+    };
+    var png_2x2: vec[u8] = media::png_encode_rgba_stored([bor]png_2x2_px, 2, 2, false);
+    var ihdr_probe: kitty::PngDims = kitty::parse_png_ihdr([bor]png_2x2);
+    var png_n: int = .len(png_2x2);
+    var iend_ok: bol = png_n > 32
+    and png_2x2[png_n - 8] == 73 and png_2x2[png_n - 7] == 69
+    and png_2x2[png_n - 6] == 78 and png_2x2[png_n - 5] == 68
+    and png_2x2[png_n - 4] == 0xAE and png_2x2[png_n - 3] == 0x42
+    and png_2x2[png_n - 2] == 0x60 and png_2x2[png_n - 1] == 0x82;
+    bad = bad + rt_check("libhash PNG encoder emits canonical IHDR and IEND CRC32 (AE426082)", ihdr_probe.ok and ihdr_probe.w == 2 and ihdr_probe.h == 2 and iend_ok);
+
+    var sp_blk: vec[u8] = sprites::sprite_rasterize_u8(0x2588, 8, 16);
+    var sp_sex: vec[u8] = sprites::sprite_rasterize_u8(0x1FB00, 8, 16);
+    var sp_pwl: vec[u8] = sprites::sprite_rasterize_u8(0xE0B0, 8, 16);
+    var sp_prg: vec[u8] = sprites::sprite_rasterize_u8(0xEE04, 8, 16);
+    var sp_oct: vec[u8] = sprites::sprite_rasterize_u8(0x1CD00, 8, 16);
+    var sp_ext: vec[u8] = sprites::sprite_rasterize_u8(0xE0D6, 8, 16);
+    bad = bad + rt_check(
+        "libbuzz/sprites delegation and retained octant/powerline-extra sprites rasterize cleanly",
+        rt_sum_bytes([bor]sp_blk) == 8 * 16 * 255
+        and rt_sum_bytes([bor]sp_sex) > 0
+        and rt_sum_bytes([bor]sp_pwl) > 0
+        and rt_sum_bytes([bor]sp_prg) > 0
+        and rt_sum_bytes([bor]sp_oct) > 0
+        and rt_sum_bytes([bor]sp_ext) > 0
+    );
     var png_path: str = "/tmp/libterm_render_test.png";
     var wrote_png: bol = render::write_png_file(png_path, frame.width, frame.height, [bor]frame.pixels);
     var png_exists: bol = .file_exists(png_path);

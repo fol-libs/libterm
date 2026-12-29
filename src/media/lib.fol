@@ -1,5 +1,6 @@
 // Pure-FOL Kitty MediaStore: RGBA8 frame storage, compositing, and conversion.
 use std: pkg = {"std"};
+use hash: pkg = {"libhash"};
 use pngs: asm = {"png_simd.asm"};
 
 fun[exp] simd_media_has_avx2(): bol = {

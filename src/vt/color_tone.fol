@@ -59,88 +59,22 @@ fun[exp] new_tone_state(): ToneState = {
     };
 };
 
-fun tone_clamp01(v: flt): flt = {
-    if (v <= 0.0) { return 0.0; } else {};
-    if (v >= 1.0) { return 1.0; } else {};
-    return v;
-};
-
-fun tone_pow_pos(x: flt, y: flt): flt = {
-    if (x <= 0.0) { return 0.0; } else {};
-    return .exp(y * .ln(x));
-};
-
-fun tone_srgb_to_lin(c: flt): flt = {
-    if (c <= 0.04045) { return c / 12.92; } else {};
-    return tone_pow_pos((c + 0.055) / 1.055, 2.4);
-};
-
-fun tone_lin_to_srgb(c: flt): flt = {
-    var v: flt = tone_clamp01(c);
-    if (v <= 0.0031308) { return 12.92 * v; } else {};
-    return (1.055 * tone_pow_pos(v, 1.0 / 2.4)) - 0.055;
-};
-
 fun tone_oklab_from_rgb(rgb: int): vec[flt] = {
-    var r: flt = tone_srgb_to_lin(.int_to_flt(.bit_and(.shr(rgb, 16), 255)) / 255.0);
-    var g: flt = tone_srgb_to_lin(.int_to_flt(.bit_and(.shr(rgb, 8), 255)) / 255.0);
-    var b: flt = tone_srgb_to_lin(.int_to_flt(.bit_and(rgb, 255)) / 255.0);
-    var l: flt = tone_pow_pos((0.4122214708 * r) + (0.5363325363 * g) + (0.0514459929 * b), 1.0 / 3.0);
-    var m: flt = tone_pow_pos((0.2119034982 * r) + (0.6806995451 * g) + (0.1073969566 * b), 1.0 / 3.0);
-    var s: flt = tone_pow_pos((0.0883024619 * r) + (0.2817188376 * g) + (0.6299787005 * b), 1.0 / 3.0);
-    var ok_l: flt = (0.2104542553 * l) + (0.7936177850 * m) - (0.0040720468 * s);
-    var ok_a: flt = (1.9779984951 * l) - (2.4285922050 * m) + (0.4505937099 * s);
-    var ok_b: flt = (0.0259040371 * l) + (0.7827717662 * m) - (0.8086757660 * s);
-    return { ok_l, ok_a, ok_b };
+    var c: cmodel::Rgb = cmodel::rgb_new(
+        .int_to_flt(.bit_and(.shr(rgb, 16), 255)) / 255.0,
+        .int_to_flt(.bit_and(.shr(rgb, 8), 255)) / 255.0,
+        .int_to_flt(.bit_and(rgb, 255)) / 255.0,
+    );
+    var lab: cmodel::Oklab = cmodel::rgb_to_oklab(c);
+    return { lab.l, lab.a, lab.b };
 };
 
-fun tone_rgb_from_oklab(ok_l: flt, ok_a: flt, ok_b: flt): int = {
-    var lc: flt = ok_l + (0.3963377774 * ok_a) + (0.2158037573 * ok_b);
-    var mc: flt = ok_l - (0.1055613458 * ok_a) - (0.0638541728 * ok_b);
-    var sc: flt = ok_l - (0.0894841775 * ok_a) - (1.2914855480 * ok_b);
-    var l: flt = lc * lc * lc;
-    var m: flt = mc * mc * mc;
-    var s: flt = sc * sc * sc;
-    var r: flt = (4.0767416621 * l) - (3.3077115913 * m) + (0.2309699292 * s);
-    var g: flt = (0.0 - (1.2684380046 * l)) + (2.6097574011 * m) - (0.3413193965 * s);
-    var b: flt = (0.0 - (0.0041960863 * l)) - (0.7034186147 * m) + (1.7076147010 * s);
-    var ri: int = .max(0, .min(255, .flt_to_int((tone_lin_to_srgb(r) * 255.0) + 0.5)));
-    var gi: int = .max(0, .min(255, .flt_to_int((tone_lin_to_srgb(g) * 255.0) + 0.5)));
-    var bi: int = .max(0, .min(255, .flt_to_int((tone_lin_to_srgb(b) * 255.0) + 0.5)));
-    return .shl(ri, 16) + .shl(gi, 8) + bi;
-};
-
-fun tone_oklab_in_srgb(ok_l: flt, ok_a: flt, ok_b: flt): bol = {
-    var lc: flt = ok_l + (0.3963377774 * ok_a) + (0.2158037573 * ok_b);
-    var mc: flt = ok_l - (0.1055613458 * ok_a) - (0.0638541728 * ok_b);
-    var sc: flt = ok_l - (0.0894841775 * ok_a) - (1.2914855480 * ok_b);
-    var l: flt = lc * lc * lc;
-    var m: flt = mc * mc * mc;
-    var s: flt = sc * sc * sc;
-    var r: flt = (4.0767416621 * l) - (3.3077115913 * m) + (0.2309699292 * s);
-    var g: flt = (0.0 - (1.2684380046 * l)) + (2.6097574011 * m) - (0.3413193965 * s);
-    var b: flt = (0.0 - (0.0041960863 * l)) - (0.7034186147 * m) + (1.7076147010 * s);
-    return r >= (0.0 - 0.0005) and r <= 1.0005 and g >= (0.0 - 0.0005) and g <= 1.0005 and b >= (0.0 - 0.0005) and b <= 1.0005;
-};
-
-// Clamp chroma along constant OKLCH hue/lightness into sRGB gamut without hue drift.
 fun tone_oklch_gamut_rgb(target_l: flt, ok_a: flt, ok_b: flt): int = {
-    if (tone_oklab_in_srgb(target_l, ok_a, ok_b)) {
-        return tone_rgb_from_oklab(target_l, ok_a, ok_b);
-    } else {};
-    var[mut] lo: flt = 0.0;
-    var[mut] hi: flt = 1.0;
-    var[mut] iter: int = 0;
-    loop (iter < 10) {
-        var mid: flt = (lo + hi) * 0.5;
-        if (tone_oklab_in_srgb(target_l, ok_a * mid, ok_b * mid)) {
-            lo = mid;
-        } else {
-            hi = mid;
-        };
-        iter = iter + 1;
-    };
-    return tone_rgb_from_oklab(target_l, ok_a * lo, ok_b * lo);
+    var c: cmodel::Rgb = cmodel::oklab_to_rgb_gamut(cmodel::oklab_new(target_l, ok_a, ok_b));
+    var ri: int = .max(0, .min(255, .flt_to_int((cmath::clamp01(c.r) * 255.0) + 0.5)));
+    var gi: int = .max(0, .min(255, .flt_to_int((cmath::clamp01(c.g) * 255.0) + 0.5)));
+    var bi: int = .max(0, .min(255, .flt_to_int((cmath::clamp01(c.b) * 255.0) + 0.5)));
+    return .shl(ri, 16) + .shl(gi, 8) + bi;
 };
 
 fun tone_srgb_step(base_rgb: int, t: int): int = {
@@ -164,41 +98,21 @@ fun tone_srgb_step(base_rgb: int, t: int): int = {
     return .shl(rr, 16) + .shl(rg, 8) + rb;
 };
 
-// Ottosson toe-corrected perceptual lightness (Lr <-> OKLab L) for uniform dark/light progression.
-fun tone_toe(x: flt): flt = {
-    if (x <= 0.0) { return 0.0; } else {};
-    if (x >= 1.0) { return 1.0; } else {};
-    var k1: flt = 0.206;
-    var k2: flt = 0.03;
-    var k3: flt = (1.0 + k1) / (1.0 + k2);
-    var d: flt = (k3 * x) - k1;
-    return tone_clamp01(0.5 * (d + .sqrt((d * d) + (4.0 * k2 * k3 * x))));
-};
-
-fun tone_toe_inv(lr: flt): flt = {
-    if (lr <= 0.0) { return 0.0; } else {};
-    if (lr >= 1.0) { return 1.0; } else {};
-    var k1: flt = 0.206;
-    var k2: flt = 0.03;
-    var k3: flt = (1.0 + k1) / (1.0 + k2);
-    return tone_clamp01(((lr * lr) + (k1 * lr)) / (k3 * (lr + k2)));
-};
-
 fun tone_oklab_from_lab(base_rgb: int, ok_l: flt, ok_a: flt, ok_b: flt, t: int): int = {
     if (t <= 0) { return 0xFFFFFF; } else {};
     if (t >= 255) { return 0x000000; } else {};
     if (t == 128) { return .bit_and(base_rgb, 0xFFFFFF); } else {};
-    var base_lr: flt = tone_toe(ok_l);
+    var base_lr: flt = cmath::tone_toe(ok_l);
     if (t < 128) {
         var u: flt = .int_to_flt(t) / 128.0;
         var lr: flt = 1.0 + ((base_lr - 1.0) * u);
-        var nl: flt = tone_toe_inv(lr);
+        var nl: flt = cmath::tone_toe_inv(lr);
         var cs: flt = .sqrt(u);
         return tone_oklch_gamut_rgb(nl, ok_a * cs, ok_b * cs);
     } else {};
     var u: flt = .int_to_flt(255 - t) / 127.0;
     var lr: flt = base_lr * u;
-    var nl: flt = tone_toe_inv(lr);
+    var nl: flt = cmath::tone_toe_inv(lr);
     var cs: flt = .sqrt(u);
     return tone_oklch_gamut_rgb(nl, ok_a * cs, ok_b * cs);
 };
@@ -207,7 +121,7 @@ fun tone_oklch_from_lab(ok_a: flt, ok_b: flt, t: int): int = {
     if (t <= 0) { return 0xFFFFFF; } else {};
     if (t >= 255) { return 0x000000; } else {};
     var target_lr: flt = 1.0 - (.int_to_flt(t) / 255.0);
-    var target_l: flt = tone_toe_inv(target_lr);
+    var target_l: flt = cmath::tone_toe_inv(target_lr);
     return tone_oklch_gamut_rgb(target_l, ok_a, ok_b);
 };
 

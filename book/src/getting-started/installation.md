@@ -1,6 +1,6 @@
 # Installation & Dependencies
 
-`libterm` builds as a static FOL library (`libterm-lib`, exported as `libterm`), a companion diagnostic executable (`libterm`, root `cmd/main.fol`), and an integrated test runner (`libterm-test`, root `test/main.fol`), all compiled under FOL's `memo` ownership model.
+`libterm` is a pure FOL library exporting its `root` module and `libterm` artifact (propagating its `lt_*` C-import declarations to consuming executables) alongside an integrated test runner (`libterm-test`, root `test/main.fol`), all compiled under FOL's `memo` ownership model.
 
 ## Platform Requirement (`x86_64-linux`)
 
@@ -18,7 +18,7 @@ build.add_dep({
     alias = "libterm",
     source = "git",
     target = "git+https://github.com/fol-libs/libterm.git",
-    version = "tag:v0.1.0",
+    version = "tag:v0.2.0",
 });
 ```
 
@@ -30,9 +30,22 @@ use libterm: pkg = {"libterm"};
 
 > **Note:** FOL automatically propagates `libterm`'s `lt_*` dynamic C imports (and transitive `libbuzz` `ft`/`fc`/`hb` imports) when a target links `libterm`. Because all `libterm` native imports are prefixed with `lt_*`, they never collide with a host application's own `gl`, `egl`, `gbm`, or `drm` C-import aliases.
 
+## Pure-FOL `fol-libs` Dependencies (6 Packages)
+
+`build.fol` pulls six `fol-libs` packages (all pinned at `tag:v0.1.0`):
+
+| Package | Used By | Native C Deps | Role in `libterm` |
+| --- | --- | --- | --- |
+| `libunic` | `app`, `vt` | None | Unicode 16.0.0 UTF-8 codec, East Asian / Emoji display width, UAX #29 grapheme break classes, and UAX #9 BiDi resolution & mirroring |
+| `libcolr` | `app`, `vt` | None | sRGB / OKLab / OKLCH color-space conversion, Bjorn Ottosson gamut mapping, and tone transfer curves powering OSC 44105 and UIKit themes |
+| `libregx` | `vt` | None | Linear-time PikeVM + Lazy DFA regex compiler and matcher for scrollback search and custom link/hint patterns |
+| `libcode` | `osc`, `vt` | None | RFC 4648 standard/unpadded/URL-safe Base64 encoding, decoding, and validation across OSC 52/99/1337/5113/5522/445xx and glyph protocols |
+| `libhash` | `media` | None | Slicing-by-8 IEEE CRC-32 and deferred-modulo Adler-32 checksums for PNG chunk framing and stored-zlib encoding |
+| `libbuzz` | `pfont`, `sprites` | `freetype2`, `fontconfig`, `harfbuzz` | 8-tier font fallback & OpenType shaping (`pfont`), plus shared block, sextant, core Powerline, and FiraCode progress sprite rasterizers (`sprites`) |
+
 ## Native C Dependencies (9 Unique Dynamic Libraries)
 
-Tier 1 (`vt`, `osc`, `kitty`, `input`, `app`, `proc`, `font`, `sprites`, `slug`, `colrv1`, `media`) and Tier 2 (`session`) have **zero C dependencies**. Tier 3 (`pfont`, `gpu`, `render`, `dynlib`) binds **9 unique dynamic C libraries** discovered via `pkg-config`: **7 direct `lt_*` imports** in `binds.fol` plus **3 transitive imports** from `libbuzz` (`tag:v0.1.0`), with `freetype2` deduplicated across `lt_ft2` and `ft`.
+Tier 1 (`vt`, `osc`, `kitty`, `input`, `app`, `proc`, `font`, `sprites`, `slug`, `colrv1`, `media`) and Tier 2 (`session`) have **zero C dependencies** (excluding `libbuzz/sprites` pure-FOL routines). Tier 3 (`pfont`, `gpu`, `render`, `dynlib`) binds **9 unique dynamic C libraries** discovered via `pkg-config`: **7 direct `lt_*` imports** in `binds.fol` plus **3 transitive imports** from `libbuzz` (`tag:v0.1.0`), with `freetype2` deduplicated across `lt_ft2` and `ft`.
 
 | # | `pkg-config` Name | C-Import Alias | Declared In | Headers Imported | Role in `libterm` |
 | --- | --- | --- | --- | --- | --- |
@@ -79,23 +92,16 @@ Entering the shell automatically exports:
 | Recipe | Alias | Description |
 | --- | --- | --- |
 | `oslo make verify` | `v` | Full local quality gate: `fmt-check` -> `check` -> `test` |
-| `oslo make build` | `b` | Build static library + CLI (`PROFILE=release` by default) to `.fol/install/bin/libterm` and report size & linkage |
-| `oslo make run [words] [--args "..."]` | `r` | Run the `libterm` CLI via `fol code run -- ...` |
 | `oslo make test` | `t` | Run the VT, PTY session, and CPU/GLES3 render test suites (`fol code test`) |
+| `oslo make test-release` | `tr` | Compile and run the test suite with `PROFILE=release` (`fol code --profile release test`) |
 | `oslo make check` | `vet` | Typecheck and verify proofs without compiling binaries (`fol code check`) |
-| `oslo make fmt` | — | Format `build.fol`, `binds.fol`, `src/**/*.fol`, `cmd/**/*.fol`, and `test/**/*.fol` |
+| `oslo make fmt` | — | Format `build.fol`, `binds.fol`, `src/**/*.fol`, and `test/**/*.fol` |
 | `oslo make fmt-check` | — | Fail if any `.fol` source file is unformatted |
-| `oslo make clean` | — | Remove `.fol` build artifacts and output binary |
-| `oslo make compile` | `c` | Clean, then build |
-| `oslo make install` | — | Build and install `libterm` CLI to `$PREFIX/bin/libterm` (default `$HOME/.local/bin`) |
-| `oslo make uninstall` | — | Remove `$PREFIX/bin/libterm` |
-| `oslo make version` | — | Print resolved checkout version (`libterm v0.1.0`) |
+| `oslo make clean` | — | Remove `.fol` build artifacts |
+| `oslo make version` | — | Print resolved checkout version (`libterm v0.2.0`) |
 | `oslo make changelog` | — | Regenerate `CHANGELOG.md` via `git-cliff` |
 | `oslo make release --type <kind>` | — | Cut a release (`patch`, `minor`, `major`, or `M.m.p`) via `git-rel` |
 
-Override the build profile or installation prefix via environment variables:
-
 ```sh
-PROFILE=debug oslo make build
-PREFIX=/usr/local oslo make install
+PROFILE=release oslo make test-release
 ```

@@ -5,6 +5,7 @@ use kitty: loc = {"../src/kitty"};
 use input: loc = {"../src/input"};
 use proc: loc = {"../src/proc"};
 use session: loc = {"../src/session"};
+use sprites: loc = {"../src/sprites"};
 use libterm: loc = {"../src"};
 
 pro[] expect_true(label: str, ok: bol): int = {
