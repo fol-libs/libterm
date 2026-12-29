@@ -1,0 +1,264 @@
+// VT/OSC conformance, OSC 133/44xxx extensions, Kitty, Sixel, BiDi, reflow, selection, URLs, SIMD parity, and input tests.
+
+pro vt_feed(s[mut, bor]: vt::Screen, text: str): non = {
+    var bs: vec[u8] = .str_bytes(text);
+    s.feed_u8([bor]bs);
+    return;
+};
+
+fun vt_row_trim(s[bor]: vt::Screen, row: int): str = {
+    return std::strn::trim(s.row_ascii_line(row));
+};
+
+pro vt_replies_str(s[mut, bor]: vt::Screen): str = {
+    return bstr(s.take_replies());
+};
+
+fun vt_ref_scan_ascii(buf[bor]: vec[u8], start: int, max_len: int): int = {
+    var[mut] k: int = 0;
+    loop (k < max_len) {
+        var b: int = .widen(buf[start + k]);
+        if (b < 32 or b >= 127) { return k; } else {};
+        k = k + 1;
+    };
+    return max_len;
+};
+
+fun vt_ref_scan_apc_stop(buf[bor]: vec[u8], start: int, end: int): int = {
+    var[mut] p: int = start;
+    loop (p < end) {
+        var b: int = .widen(buf[p]);
+        if (b == 27 or b == 24 or b == 26) { return p; } else {};
+        p = p + 1;
+    };
+    return end;
+};
+
+pro[exp] run_vt_tests(): int = {
+    var[mut] bad: int = 0;
+    var esc: str = .byte_to_str(27);
+    var bel: str = .byte_to_str(7);
+    var st: str = esc + "\\";
+    var dcs: str = esc + "P";
+    var apc: str = esc + "_";
+
+    std::io::echo_str("[vt tests]");
+
+    // 1. Basic VT cursor movement, SGR attributes, truecolor, underline styles, and alt screen.
+    var[mut] s: vt::Screen = vt::new_screen(20, 6, app::DEFAULT_FG_RGB, app::DEFAULT_BG_RGB);
+    vt_feed([mut, bor]s, "hello" + esc + "[2;4H" + esc + "[1;3;4:3;38;2;247;118;142;48;2;16;24;32;58;2;224;175;104mX" + esc + "[0m");
+    var cx: vt::Cell = s.cell_at(3, 1);
+    bad = bad + expect_true(
+        "VT CUP positioning, truecolor fg/bg, curly underline, and underline color",
+        vt_row_trim([bor]s, 0) == "hello"
+        and cx.cp == 88
+        and .bit_and(cx.flags, vt::FLAG_BOLD) != 0
+        and .bit_and(cx.flags, vt::FLAG_ITALIC) != 0
+        and .bit_and(cx.flags, vt::FLAG_CURLY_UL) != 0
+        and cx.fg == 0xf7768e
+        and cx.bg == 0x101820
+        and cx.ul_color == 0xe0af68
+    );
+
+    // Save/restore cursor and alternate screen buffer isolation.
+    vt_feed([mut, bor]s, esc + "[1;3H" + esc + "7" + esc + "[?1049hALT" + esc + "[?1049l" + esc + "8!");
+    bad = bad + expect_true(
+        "VT alt screen isolates content and DECSC/DECRC restores cursor",
+        not s.in_alt and vt_row_trim([bor]s, 0) == "he!lo"
+    );
+
+    // 2. Scrollback and resize reflow.
+    var[mut] rs: vt::Screen = vt::new_screen(10, 3, app::DEFAULT_FG_RGB, app::DEFAULT_BG_RGB);
+    vt_feed([mut, bor]rs, "0123456789ABCDEF\r\nline2\r\nline3\r\nline4");
+    bad = bad + expect_true(
+        "VT autowrap pushes scrolled rows into scrollback",
+        rs.sb_rows >= 1 and vt_row_trim([bor]rs, 2) == "line4"
+    );
+    rs.resize(20, 4);
+    bad = bad + expect_true(
+        "VT resize reflows wrapped lines cleanly into wider viewport",
+        rs.cols == 20 and rs.rows == 4 and vt_row_trim([bor]rs, 3) == "line4"
+    );
+
+    // 3. DECLRMM left/right margins and DECSTBM scroll region.
+    var[mut] ms: vt::Screen = vt::new_screen(10, 4, app::DEFAULT_FG_RGB, app::DEFAULT_BG_RGB);
+    vt_feed([mut, bor]ms, esc + "[?69h" + esc + "[3;7s" + esc + "[1;3H123456");
+    bad = bad + expect_true(
+        "VT DECLRMM wraps within configured left/right margins",
+        ms.declrmm and ms.margin_left == 2 and ms.margin_right == 6
+        and ms.cell_at(2, 0).cp == 49 and ms.cell_at(6, 0).cp == 53 and ms.cell_at(2, 1).cp == 54
+    );
+
+    // 4. Wide UTF-8 / CJK characters.
+    var[mut] ws: vt::Screen = vt::new_screen(12, 3, app::DEFAULT_FG_RGB, app::DEFAULT_BG_RGB);
+    vt_feed([mut, bor]ws, "A中B");
+    bad = bad + expect_true(
+        "VT wide CJK glyph occupies 2 columns with lead and tail flags",
+        ws.cell_at(0, 0).cp == 65
+        and ws.cell_at(1, 0).cp == 0x4E2D
+        and .bit_and(ws.cell_at(1, 0).flags, vt::FLAG_WIDE_LEAD) != 0
+        and .bit_and(ws.cell_at(2, 0).flags, vt::FLAG_WIDE_TAIL) != 0
+        and ws.cell_at(3, 0).cp == 66
+    );
+
+    // 5. Standard OSC: title, CWD, hyperlink, clipboard, progress, notifications, OSC 133.
+    var[mut] os: vt::Screen = vt::new_screen(40, 6, app::DEFAULT_FG_RGB, app::DEFAULT_BG_RGB);
+    os.set_clipboard_policy(true, true);
+    vt_feed([mut, bor]os,
+        esc + "]2;libterm-demo" + bel
+        + esc + "]7;file://localhost/var/tmp" + st
+        + esc + "]8;id=lnk1;https://example.com" + st + "Click" + esc + "]8;;" + st
+        + esc + "]52;c;aGVsbG8=" + bel
+        + esc + "]52;c;?" + bel
+        + esc + "]9;4;1;75" + bel
+        + esc + "]777;notify;Build;Done" + st
+        + esc + "]133;A" + st + "$ " + esc + "]133;B" + st + "ls" + esc + "]133;C" + st
+    );
+    var creq: vt::ClipReadReq = os.take_clip_read_req();
+    var notes: vec[osc::NotifyEvent] = os.take_notifications();
+    bad = bad + expect_true(
+        "OSC 2/7/8/52/9;4/777/133 update screen state and prompt marks",
+        os.take_title() == "libterm-demo"
+        and os.cwd == "file://localhost/var/tmp"
+        and os.link_uri_of(os.cell_at(0, 0).link_id) == "https://example.com"
+        and os.take_clipboard() == "hello"
+        and creq.active and creq.sel_str == "c"
+        and os.progress_state == 1 and os.progress_value == 75
+        and .len(notes) == 1 and notes[0].title == "Build" and notes[0].body == "Done"
+        and .len(os.prompt_marks) >= 1
+    );
+
+    // 6. OSC 44xxx extensions: 44000 caps, 44100 namespaces, 44105 tones, 44200 layers, 44600 UIKit, 44800 glyph xform.
+    var[mut] es: vt::Screen = vt::new_screen(30, 8, 0xd8dee9, 0x0e1015);
+    vt_feed([mut, bor]es, esc + "]44000;ask" + st);
+    var caps_rep: str = vt_replies_str([mut, bor]es);
+    vt_feed([mut, bor]es,
+        esc + "]44100;set;4;1=#ff5555;bg=0a0a0a;cursor=#00ff88" + st
+        + esc + "]44100;use;4" + st + esc + "[31mN" + esc + "]44100;end" + st
+        + esc + "]44105;ask" + st
+    );
+    var tone_rep: str = vt_replies_str([mut, bor]es);
+    var cn: vt::Cell = es.cell_at(0, 0);
+    vt_feed([mut, bor]es,
+        esc + "]44800;once;h" + st + "M"
+        + esc + "]44200;alloc;name=hud;z=10;pin=1;quiet=1" + st
+        + esc + "]44200;cfg;layer=hud;z=10;pin=1;rx=2c;ry=2c;rw=12c;rh=3c;vis=1;a=100" + st
+        + esc + "]44201;use;layer=hud;own_cursor=1" + st + "HUD" + esc + "]44201;end" + st
+        + esc + "]44600;set;id=btn1;role=button;x=1;y=5;w=10;h=1;text=Go;clickable=1" + st
+    );
+    bad = bad + expect_true(
+        "OSC 44000/44100/44105/44200/44600/44800 protocols work end-to-end",
+        caps_rep == (esc + "]44000;have;" + osc::TERM_EXT_OSC_SPEC + st)
+        and es.resolve_cell_fg(cn, false, 0 - 1) == 0xff5555
+        and es.resolve_cell_bg(cn) == 0x0a0a0a
+        and vt::color_meta_ns(cn.color_meta) == 4
+        and tone_rep == (esc + "]44105;have;1;oklab,oklch,srgb" + st)
+        and vt::color_meta_glyph_xform(es.cell_at(1, 0).color_meta) == vt::GLYPH_XFORM_FLIP_H
+        and es.has_visible_layers()
+        and .len(es.palette.uikit.elems) == 1
+        and es.palette.uikit.elems[0].id == "btn1"
+    );
+
+    // 7. Kitty graphics protocol transmit, place, and delete.
+    var[mut] ks: vt::Screen = vt::new_screen(20, 6, app::DEFAULT_FG_RGB, app::DEFAULT_BG_RGB);
+    vt_feed([mut, bor]ks, apc + "Ga=T,f=32,s=1,v=1,i=7;AAAAAA==" + st);
+    var k_rep: str = vt_replies_str([mut, bor]ks);
+    var k_placed: bol = .len(ks.kitty_main.images) == 1 and .len(ks.kitty_main.placements) == 1 and std::strn::contains(k_rep, "i=7;OK");
+    vt_feed([mut, bor]ks, apc + "Ga=d,d=A" + st);
+    bad = bad + expect_true(
+        "Kitty graphics transmit/place/reply and delete-all work",
+        k_placed and .len(ks.kitty_main.placements) == 0
+    );
+
+    // 8. Sixel graphics decoder & DCS placement + UAX #9 BiDi reordering.
+    var s1_raw: vec[u8] = .str_bytes("0;1;0q\"1;1;8;12#1;2;100;0;0!4~#2;2;0;100;0!4~-#3;1;240;50;100!8~");
+    var d1: vt::SixelDecoded = vt::decode_sixel_bytes([bor]s1_raw, 0x0e1015);
+    var[mut] ss: vt::Screen = vt::new_screen(40, 12, app::DEFAULT_FG_RGB, app::DEFAULT_BG_RGB);
+    vt_feed([mut, bor]ss, esc + "[c");
+    var da1: str = vt_replies_str([mut, bor]ss);
+    vt_feed([mut, bor]ss, dcs + "0;1;0q#1;2;0;50;100!16~-!16~" + st);
+    bad = bad + expect_true(
+        "Sixel decoder, DA1 ;4 advertisement, and DCS placement work",
+        d1.ok and d1.w == 8 and d1.h == 12
+        and std::strn::contains(da1, "[?62;4;")
+        and .len(ss.kitty_main.images) == 1 and .len(ss.kitty_main.placements) == 1
+    );
+
+    var ascii_cps: vec[int] = { 72, 101, 108, 108, 111 };
+    var bm_ascii: vt::BidiRowMap = vt::bidi_reorder_cps([bor]ascii_cps);
+    var heb_cps: vec[int] = { 0x05D0, 0x05D1, 0x05D2 };
+    var bm_heb: vt::BidiRowMap = vt::bidi_reorder_cps([bor]heb_cps);
+    bad = bad + expect_true(
+        "UAX #9 BiDi skips ASCII fast-path and reverses Hebrew RTL run",
+        not bm_ascii.active
+        and bm_heb.active and bm_heb.para_rtl
+        and bm_heb.vis_to_log[0] == 2 and bm_heb.vis_to_log[1] == 1 and bm_heb.vis_to_log[2] == 0
+    );
+
+    // 8b. ReGIS vector graphics (DCS p) compiles vector primitives into canvas_main.
+    var[mut] rg: vt::Screen = vt::new_screen(40, 12, app::DEFAULT_FG_RGB, app::DEFAULT_BG_RGB);
+    var rg_probe: vec[u8] = .str_bytes("0pP[100,100]V[200,100]");
+    vt_feed([mut, bor]rg, dcs + "0pP[100,100]V[200,100][200,200]C[+40]" + st);
+    bad = bad + expect_true(
+        "ReGIS DCS compiles vector strokes and circles into canvas_main",
+        vt::regis_find_p([bor]rg_probe) == 2
+        and .len(rg.canvas_main.shapes) >= 2
+        and std::strn::starts_with(rg.canvas_main.shapes[0].id, "regis_")
+    );
+
+    // 9. Selection (linear, rectangular, HTML export) and URL detection.
+    var[mut] sel: vt::Screen = vt::new_screen(40, 4, 0xd8dee9, 0x0e1015);
+    vt_feed([mut, bor]sel, "visit https://fol-lang.org/docs now\r\nsecond line");
+    sel.start_selection(0, 0, 1, false);
+    sel.extend_selection(10, 1);
+    var sel_txt: str = sel.selected_text();
+    var sel_html: str = sel.selected_html(true, "monospace");
+    var hit_url: str = sel.url_at(10, 0);
+    bad = bad + expect_true(
+        "Selection text/HTML extraction and URL detection work",
+        std::strn::contains(sel_txt, "visit https://fol-lang.org/docs now")
+        and std::strn::contains(sel_txt, "second line")
+        and std::strn::contains(sel_html, "<pre style=")
+        and hit_url == "https://fol-lang.org/docs"
+    );
+
+    // 10. SIMD kernel parity vs scalar reference.
+    var simd_sample: vec[u8] = .str_bytes("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" + esc + "[0m");
+    var ascii_len: int = vt::simd_vt_scan_ascii([bor]simd_sample, 0, .len(simd_sample));
+    var ascii_ref: int = vt_ref_scan_ascii([bor]simd_sample, 0, .len(simd_sample));
+    var apc_pos: int = vt::simd_vt_scan_apc_stop([bor]simd_sample, 0, .len(simd_sample));
+    var apc_ref: int = vt_ref_scan_apc_stop([bor]simd_sample, 0, .len(simd_sample));
+    bad = bad + expect_true(
+        "VT SIMD ASCII and APC stop scanners match scalar reference",
+        ascii_len == ascii_ref and ascii_len == 72 and apc_pos == apc_ref and apc_pos == 72
+    );
+
+    // 11. Input protocol encoding: legacy, app cursor, Ctrl specials, MOK, Kitty kbd, mouse, paste.
+    var up_norm: str = bstr(input::encode_key(input::KEY_UP, 0, 0, false, 0));
+    var up_app: str = bstr(input::encode_key(input::KEY_UP, 0, 0, true, 0));
+    var mok_enter: str = bstr(input::encode_key_ex(input::KEY_ENTER, 13, input::MOD_SHIFT, false, 0, 2, false, false));
+    var kitty_a: str = bstr(input::encode_key(30, 97, input::MOD_CTRL, false, input::KITTY_DISAMBIGUATE));
+    var mouse_sgr: str = bstr(input::encode_mouse_event(1000, input::MOUSE_FMT_SGR, 0, 0, 4, 2, 0, 0, true));
+    var paste_wrap: str = bstr(input::wrap_paste("hi" + esc + "[201~there", true));
+    var ctrl2: vec[int] = input::encode_key(3, 50, input::MOD_CTRL, false, 0);
+    var ctrl6: vec[int] = input::encode_key(7, 54, input::MOD_CTRL, false, 0);
+    var ctrl_minus: vec[int] = input::encode_key(12, 45, input::MOD_CTRL, false, 0);
+    var ctrl_slash: vec[int] = input::encode_key(53, 47, input::MOD_CTRL, false, 0);
+    var ctrl_qmark: vec[int] = input::encode_key(53, 63, input::MOD_CTRL, false, 0);
+    bad = bad + expect_true(
+        "Input encoders emit legacy, app-cursor, Ctrl+2/6/-///?, MOK, Kitty kbd, SGR mouse, and sanitized paste",
+        up_norm == (esc + "[A")
+        and up_app == (esc + "OA")
+        and mok_enter == (esc + "[27;2;13~")
+        and kitty_a == (esc + "[97;5u")
+        and mouse_sgr == (esc + "[<0;5;3M")
+        and paste_wrap == (esc + "[200~hithere" + esc + "[201~")
+        and .len(ctrl2) == 1 and ctrl2[0] == 0
+        and .len(ctrl6) == 1 and ctrl6[0] == 30
+        and .len(ctrl_minus) == 1 and ctrl_minus[0] == 31
+        and .len(ctrl_slash) == 1 and ctrl_slash[0] == 31
+        and .len(ctrl_qmark) == 1 and ctrl_qmark[0] == 127
+    );
+
+    return bad;
+};

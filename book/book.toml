@@ -1,0 +1,28 @@
+[book]
+title = "libterm Documentation"
+authors = ["Trim Bresilla"]
+description = "Embeddable terminal emulator library in FOL: VT/OSC 44xxx engine, PTY session manager, and embedded GLES3 / DMA-BUF / CPU renderer."
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[output.html]
+default-theme = "coal"
+preferred-dark-theme = "coal"
+git-repository-url = "https://github.com/fol-libs/libterm"
+edit-url-template = "https://github.com/fol-libs/libterm/edit/main/book/{path}"
+fold.enable = true
+fold.level = 1
+
+[output.html.search]
+enable = true
+limit-results = 40
+use-boolean-and = true
+boost-title = 2
+boost-hierarchy = 2
+boost-paragraph = 1
+expand = true
+heading-split-level = 3

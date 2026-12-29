@@ -1,0 +1,420 @@
+// Font rasterization, CPU RGBA8 rendering, PNG encoding, and embedded GLES3 FBO tests.
+
+use std: pkg = {"std"};
+use egl: pkg = {"lt_egl"};
+use gl: pkg = {"lt_gl"};
+use app: loc = {"../src/app"};
+use vt: loc = {"../src/vt"};
+use media: loc = {"../src/media"};
+use pfont: loc = {"../src/pfont"};
+use gpu: loc = {"../src/gpu"};
+use render: loc = {"../src/render"};
+use dynlib: loc = {"../src/dynlib"};
+
+con RT_EGL_PLATFORM_SURFACELESS: u32 = 0x31DD;
+con RT_EGL_OPENGL_ES_API: u32 = 0x30A0;
+con RT_EGL_CONTEXT_MAJOR_VERSION: i32 = 0x3098;
+con RT_EGL_CONTEXT_MINOR_VERSION: i32 = 0x30FB;
+con RT_EGL_NONE: i32 = 0x3038;
+con RT_GL_MAJOR_VERSION: u32 = 0x821B;
+con RT_GL_VIEWPORT: u32 = 0x0BA2;
+con RT_GL_SCISSOR_BOX: u32 = 0x0C10;
+con RT_GL_SCISSOR_TEST: u32 = 0x0C11;
+con RT_GL_UNPACK_ALIGNMENT: u32 = 0x0CF5;
+con RT_GL_TEXTURE_2D: u32 = 0x0DE1;
+con RT_GL_TEXTURE_BINDING_2D: u32 = 0x8069;
+con RT_GL_TEXTURE0: u32 = 0x84C0;
+con RT_GL_TEXTURE2: u32 = 0x84C2;
+con RT_GL_ACTIVE_TEXTURE: u32 = 0x84E0;
+con RT_GL_SRC_ALPHA: u32 = 0x0302;
+con RT_GL_ONE_MINUS_SRC_ALPHA: u32 = 0x0303;
+con RT_GL_BLEND_EQUATION_RGB: u32 = 0x8009;
+con RT_GL_BLEND_DST_RGB: u32 = 0x80C8;
+con RT_GL_BLEND_SRC_RGB: u32 = 0x80C9;
+con RT_GL_UNSIGNED_BYTE: u32 = 0x1401;
+con RT_GL_RGBA: u32 = 0x1908;
+con RT_GL_RGBA8: i32 = 0x8058;
+con RT_GL_FRAMEBUFFER_BINDING: u32 = 0x8CA6;
+con RT_GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
+con RT_GL_FRAMEBUFFER: u32 = 0x8D40;
+
+pro rt_host_gl_state_matches(exp_fbo: i32, exp_tex2: i32): bol = {
+    var[mut] v1: vec[i32] = { 0 };
+    var[mut] v4: vec[i32] = { 0, 0, 0, 0 };
+    gl::glGetIntegerv(RT_GL_FRAMEBUFFER_BINDING, [mut, bor]v1);
+    if (v1[0] != exp_fbo) { return false; } else {};
+    gl::glGetIntegerv(RT_GL_VIEWPORT, [mut, bor]v4);
+    if (v4[0] != 13 or v4[1] != 17 or v4[2] != 320 or v4[3] != 240) { return false; } else {};
+    gl::glGetIntegerv(RT_GL_UNPACK_ALIGNMENT, [mut, bor]v1);
+    if (v1[0] != 2) { return false; } else {};
+    gl::glGetIntegerv(RT_GL_SCISSOR_TEST, [mut, bor]v1);
+    if (v1[0] == 0) { return false; } else {};
+    gl::glGetIntegerv(RT_GL_SCISSOR_BOX, [mut, bor]v4);
+    if (v4[0] != 5 or v4[1] != 6 or v4[2] != 100 or v4[3] != 100) { return false; } else {};
+    gl::glGetIntegerv(RT_GL_BLEND_SRC_RGB, [mut, bor]v1);
+    if (v1[0] != 0x0302) { return false; } else {};
+    gl::glGetIntegerv(RT_GL_BLEND_DST_RGB, [mut, bor]v1);
+    if (v1[0] != 0x0303) { return false; } else {};
+    gl::glGetIntegerv(RT_GL_BLEND_EQUATION_RGB, [mut, bor]v1);
+    if (v1[0] != 0x8006) { return false; } else {};
+    gl::glGetIntegerv(RT_GL_ACTIVE_TEXTURE, [mut, bor]v1);
+    var saved_unit: i32 = v1[0];
+    gl::glActiveTexture(RT_GL_TEXTURE2);
+    gl::glGetIntegerv(RT_GL_TEXTURE_BINDING_2D, [mut, bor]v1);
+    var got_t2: i32 = v1[0];
+    gl::glActiveTexture(RT_GL_TEXTURE0);
+    if (saved_unit != 0x84C0 or got_t2 != exp_tex2) { return false; } else {};
+    return true;
+};
+
+fun rt_buffers_differ(a[bor]: vec[u8], b[bor]: vec[u8]): bol = {
+    if (.len(a) != .len(b)) { return true; } else {};
+    var n: int = .len(a);
+    var[mut] diff: int = 0;
+    var[mut] i: int = 0;
+    loop (i + 3 < n) {
+        if (a[i] != b[i] or a[i + 1] != b[i + 1] or a[i + 2] != b[i + 2]) {
+            diff = diff + 1;
+            if (diff > 50) { return true; } else {};
+        } else {};
+        i = i + 4;
+    };
+    return false;
+};
+
+pro rt_check(name: str, ok: bol): int = {
+    if (ok) {
+        std::io::echo_str("  ok   " + name);
+        return 0;
+    } else {};
+    std::io::echo_str("  FAIL " + name);
+    return 1;
+};
+
+fun rt_count_distinct_rgb(rgba[bor]: vec[u8], step_px: int): int = {
+    var n: int = .len(rgba);
+    var stride: int = .max(1, step_px) * 4;
+    var[mut] seen: vec[int] = {};
+    var[mut] i: int = 0;
+    loop (i + 3 < n) {
+        var r: int = .widen(rgba[i]);
+        var g: int = .widen(rgba[i + 1]);
+        var b: int = .widen(rgba[i + 2]);
+        var key: int = .shl(r, 16) + .shl(g, 8) + b;
+        var[mut] found: bol = false;
+        var[mut] j: int = 0;
+        loop (j < .len(seen)) {
+            if (seen[j] == key) { found = true; break; } else {};
+            j = j + 1;
+        };
+        if (not found) {
+            seen.push(key);
+            if (.len(seen) >= 64) { return .len(seen); } else {};
+        } else {};
+        i = i + stride;
+    };
+    return .len(seen);
+};
+
+fun rt_count_non_bg_px(rgba[bor]: vec[u8], bg_rgb: int): int = {
+    var br: int = .bit_and(.shr(bg_rgb, 16), 255);
+    var bg: int = .bit_and(.shr(bg_rgb, 8), 255);
+    var bb: int = .bit_and(bg_rgb, 255);
+    var n: int = .len(rgba);
+    var[mut] hits: int = 0;
+    var[mut] i: int = 0;
+    loop (i + 3 < n) {
+        var pr: int = .widen(rgba[i]);
+        var pg: int = .widen(rgba[i + 1]);
+        var pb: int = .widen(rgba[i + 2]);
+        var dr: int = pr - br;
+        var dg: int = pg - bg;
+        var db: int = pb - bb;
+        if (dr < 0) { dr = 0 - dr; } else {};
+        if (dg < 0) { dg = 0 - dg; } else {};
+        if (db < 0) { db = 0 - db; } else {};
+        if ((dr + dg + db) > 12) { hits = hits + 1; } else {};
+        i = i + 4;
+    };
+    return hits;
+};
+
+fun rt_png_header_valid(png[bor]: vec[u8]): bol = {
+    if (.len(png) < 64) { return false; } else {};
+    var b0: int = .widen(png[0]);
+    var b1: int = .widen(png[1]);
+    var b2: int = .widen(png[2]);
+    var b3: int = .widen(png[3]);
+    var b4: int = .widen(png[4]);
+    var b5: int = .widen(png[5]);
+    var b6: int = .widen(png[6]);
+    var b7: int = .widen(png[7]);
+    return b0 == 137 and b1 == 80 and b2 == 78 and b3 == 71
+    and b4 == 13 and b5 == 10 and b6 == 26 and b7 == 10;
+};
+
+fun rt_sum_bytes(bs[bor]: vec[u8]): int = {
+    var n: int = .len(bs);
+    var[mut] total: int = 0;
+    var[mut] i: int = 0;
+    loop (i < n) {
+        var v: int = .widen(bs[i]);
+        total = total + v;
+        i = i + 1;
+    };
+    return total;
+};
+
+pro rt_build_rich_screen(cols: int, rows: int): vt::Screen = {
+    var esc: str = .byte_to_str(27);
+    var[mut] scr: vt::Screen = vt::new_screen(cols, rows, app::DEFAULT_FG_RGB, app::DEFAULT_BG_RGB);
+    var payload: str =
+    esc + "[1;38;2;122;162;247mLIBTERM RENDER TEST" + esc + "[0m\r\n" +
+    esc + "[38;2;247;118;142mRED" + esc + "[0m " +
+    esc + "[38;2;158;206;106mGREEN" + esc + "[0m " +
+    esc + "[48;2;40;90;160;38;2;255;255;255mBLUEBG" + esc + "[0m\r\n" +
+    "┌────────┐\r\n" +
+    "│ Café ✓ │\r\n" +
+    "└────────┘\r\n" +
+    esc + "]44200;alloc;name=rt.layer;z=20;pin=1;quiet=1" + esc + "\\" +
+    esc + "]44200;cfg;layer=rt.layer;z=20;pin=1;rx=16c;ry=2c;rw=18c;rh=4c;vis=1;a=100;panel_a=90;bg=#2a324b" + esc + "\\" +
+    esc + "]44201;use;layer=rt.layer;own_cursor=1" + esc + "\\Overlay Layer" + esc + "]44201;end" + esc + "\\" +
+    esc + "]44600;set;id=rt.card;role=card;x=2;y=6;w=24;h=4;title=Card;text=UIKit Ready;accent=#7aa2f7" + esc + "\\";
+    var raw: vec[u8] = .str_bytes(payload);
+    scr.feed_u8([bor]raw);
+    return scr;
+};
+
+// Verify font loading, glyph rasterization, CPU RGBA8 rendering, PNG encoding, and embedded GLES3 rendering.
+pro[exp] run_render_tests(): int = {
+    var[mut] bad: int = 0;
+    std::io::echo_str("[render tests]");
+
+    var[mut] face: pfont::FontFace = pfont::open("monospace", 16);
+    var has_face: bol = face.ok;
+    if (has_face) {
+        var cw: int = pfont::cell_w([bor]face);
+        var ch: int = pfont::cell_h([bor]face);
+        bad = bad + rt_check("pfont open produces positive cell metrics", cw > 0 and ch > 0);
+        var rr_a: pfont::RasterResult = pfont::rasterize_cell([mut, bor]face, 65, 0, cw, ch, false, false);
+        var ink_a: int = rt_sum_bytes([bor]rr_a.mono);
+        bad = bad + rt_check("pfont rasterizes ASCII glyph 'A' with non-zero coverage", rr_a.kind != pfont::GLYPH_NONE and ink_a > 0);
+        var rr_w: pfont::RasterResult = pfont::rasterize_cell([mut, bor]face, 87, 1, cw, ch, false, false);
+        var ink_w: int = rt_sum_bytes([bor]rr_w.mono);
+        bad = bad + rt_check("pfont rasterizes bold glyph 'W' with non-zero coverage", rr_w.kind != pfont::GLYPH_NONE and ink_w > 0);
+    } else {
+        std::io::echo_str("  SKIP pfont rasterization (no system font installed)");
+        var fb_atlas: render::FontAtlas = render::build_atlas_fallback();
+        bad = bad + rt_check("fallback bitmap atlas builds valid cell dimensions", fb_atlas.cell_w == 8 and fb_atlas.cell_h == 16);
+    };
+
+    var[mut] cfg: app::Config = app::default_config();
+    cfg.padding = 8;
+    if (has_face) {
+        cfg.cell_w = pfont::cell_w([bor]face);
+        cfg.cell_h = pfont::cell_h([bor]face);
+    } else {};
+    var[mut] scr: vt::Screen = rt_build_rich_screen(40, 12);
+    var frame: render::RgbaFrame = render::render_screen_rgba([bor]scr, [mut, bor]face, has_face, cfg, true);
+    var[mut] exp_cw: int = 8;
+    var[mut] exp_ch: int = 16;
+    if (has_face) {
+        exp_cw = pfont::cell_w([bor]face);
+        exp_ch = pfont::cell_h([bor]face);
+    } else {};
+    var exp_w: int = (40 * exp_cw) + 16;
+    var exp_h: int = (12 * exp_ch) + 16;
+    bad = bad + rt_check(
+        "CPU RGBA8 frame has exact dimensions and byte length",
+        frame.width == exp_w and frame.height == exp_h and .len(frame.pixels) == (exp_w * exp_h * 4),
+    );
+    var cpu_colors: int = rt_count_distinct_rgb([bor]frame.pixels, 2);
+    var cpu_lit: int = rt_count_non_bg_px([bor]frame.pixels, app::DEFAULT_BG_RGB);
+    bad = bad + rt_check("CPU RGBA8 frame contains multi-color glyphs, layer, and UIKit pixels", cpu_colors >= 4 and cpu_lit > 200);
+
+    var png: vec[u8] = render::encode_rgba_png([bor]frame.pixels, frame.width, frame.height, false);
+    bad = bad + rt_check("PNG encoder emits valid PNG signature and payload", rt_png_header_valid([bor]png));
+    var png_path: str = "/tmp/libterm_render_test.png";
+    var wrote_png: bol = render::write_png_file(png_path, frame.width, frame.height, [bor]frame.pixels);
+    var png_exists: bol = .file_exists(png_path);
+    var _rm_png: int = .remove_file(png_path);
+    bad = bad + rt_check("write_png_file writes PNG artifact and cleans up temp file", wrote_png and png_exists and not .file_exists(png_path));
+
+    // Embedded GLES 3.0 FBO test simulating a host compositor EGL context.
+    var egl_ready: bol = dynlib::ensure_egl() and dynlib::ensure_gl();
+    if (not egl_ready) {
+        std::io::echo_str("  SKIP embedded GLES3 FBO test (libEGL/libGLESv2 unavailable)");
+    } else {
+        var[mut] host_dpy: opt[egl::EglObj] = egl::eglGetPlatformDisplay(RT_EGL_PLATFORM_SURFACELESS);
+        var[mut] have_dpy: bol = false;
+        when (host_dpy) { on (_d) { have_dpy = true; } * {} };
+        if (not have_dpy) {
+            host_dpy = egl::eglGetDisplay();
+            when (host_dpy) { on (_d) { have_dpy = true; } * {} };
+        } else {};
+        if (not have_dpy) {
+            std::io::echo_str("  SKIP embedded GLES3 FBO test (no EGL display available)");
+        } else {
+            when (host_dpy) {
+                on (dpy) {
+                    var init_ok: bol = egl::eglInitialize([bor]dpy) != 0 and egl::eglBindAPI(RT_EGL_OPENGL_ES_API) != 0;
+                    if (not init_ok) {
+                        std::io::echo_str("  SKIP embedded GLES3 FBO test (eglInitialize failed)");
+                    } else {
+                        var attr30: vec[i32] = {
+                            RT_EGL_CONTEXT_MAJOR_VERSION, 3,
+                            RT_EGL_CONTEXT_MINOR_VERSION, 0,
+                            RT_EGL_NONE,
+                        };
+                        var ctx_opt: opt[egl::EglObj] = egl::eglCreateContext([bor]dpy, [bor]attr30);
+                        when (ctx_opt) {
+                            on (ctx) {
+                                if (egl::eglMakeCurrent([bor]dpy, [bor]ctx) == 0) {
+                                    std::io::echo_str("  SKIP embedded GLES3 FBO test (eglMakeCurrent failed)");
+                                } else {
+                                    // Establish distinct host GLES3 state (FBO, viewport, scissor, blend, tex2, unpack alignment).
+                                    var[mut] host_tex_ids: vec[u32] = { 0, 0 };
+                                    gl::glGenTextures(2, [mut, bor]host_tex_ids);
+                                    var host_tex: u32 = host_tex_ids[0];
+                                    var host_tex2: u32 = host_tex_ids[1];
+                                    gl::glActiveTexture(RT_GL_TEXTURE2);
+                                    gl::glBindTexture(RT_GL_TEXTURE_2D, host_tex2);
+                                    gl::glActiveTexture(RT_GL_TEXTURE0);
+                                    gl::glBindTexture(RT_GL_TEXTURE_2D, host_tex);
+                                    var[mut] host_px: vec[u8] = {};
+                                    var[mut] hpi: int = 0;
+                                    loop (hpi < 16 * 16 * 4) { host_px.push(0); hpi = hpi + 1; };
+                                    gl::glTexImage2D(RT_GL_TEXTURE_2D, 0, RT_GL_RGBA8, 16, 16, 0, RT_GL_RGBA, RT_GL_UNSIGNED_BYTE, [bor]host_px);
+                                    var[mut] host_fbo_ids: vec[u32] = { 0 };
+                                    gl::glGenFramebuffers(1, [mut, bor]host_fbo_ids);
+                                    var host_fbo: u32 = host_fbo_ids[0];
+                                    gl::glBindFramebuffer(RT_GL_FRAMEBUFFER, host_fbo);
+                                    gl::glFramebufferTexture2D(RT_GL_FRAMEBUFFER, RT_GL_COLOR_ATTACHMENT0, RT_GL_TEXTURE_2D, host_tex, 0);
+                                    gl::glViewport(13, 17, 320, 240);
+                                    gl::glPixelStorei(RT_GL_UNPACK_ALIGNMENT, 2);
+                                    gl::glEnable(RT_GL_SCISSOR_TEST);
+                                    gl::glScissor(5, 6, 100, 100);
+                                    gl::glBlendFunc(RT_GL_SRC_ALPHA, RT_GL_ONE_MINUS_SRC_ALPHA);
+                                    var host_fbo_i: int = .widen(host_fbo);
+                                    var exp_fbo: i32 = .narrow(host_fbo_i) || 0;
+                                    var host_tex2_i: int = .widen(host_tex2);
+                                    var exp_tex2: i32 = .narrow(host_tex2_i) || 0;
+
+                                    var[mut] g: gpu::GpuRenderer = gpu::open_embedded_gl(640, 384);
+                                    bad = bad + rt_check(
+                                        "open_embedded_gl initializes on host GLES 3.0 context",
+                                        g.ok and g.is_embedded and gpu::embedded_texture([bor]g) != 0 and gpu::embedded_fbo([bor]g) != 0,
+                                    );
+                                    bad = bad + rt_check("open_embedded_gl preserves host GL state", rt_host_gl_state_matches(exp_fbo, exp_tex2));
+                                    if (g.ok) {
+                                        var[mut] store: media::MediaStore = media::new_media_store();
+                                        // Feed a 2x2 bright magenta Kitty graphic onto scr before embedded render.
+                                        var esc_k: str = .byte_to_str(27);
+                                        var kitty_seq: vec[u8] = .str_bytes(esc_k + "_Gf=24,s=2,v=2,a=T,c=4,r=2;/wD//wD//wD//wD/" + esc_k + "\\");
+                                        scr.feed_u8([bor]kitty_seq);
+                                        var tex_id: u32 = render::render_screen_embedded_gl([mut, bor]g, [mut, bor]store, [mut, bor]face, cfg, [mut, bor]scr, true, true);
+                                        bad = bad + rt_check(
+                                            "render_screen_embedded_gl returns valid color texture and clears dirty state",
+                                            tex_id != 0 and tex_id == gpu::embedded_texture([bor]g) and not scr.all_dirty,
+                                        );
+                                        bad = bad + rt_check("render_screen_embedded_gl syncs Kitty graphics into MediaStore", .len(store.images) > 0);
+                                        bad = bad + rt_check("render_screen_embedded_gl preserves host GL state", rt_host_gl_state_matches(exp_fbo, exp_tex2));
+                                        var gpu_px: vec[u8] = gpu::read_pixels_rgba([mut, bor]g);
+                                        bad = bad + rt_check("read_pixels_rgba preserves host GL state", rt_host_gl_state_matches(exp_fbo, exp_tex2));
+                                        var gpu_colors: int = rt_count_distinct_rgb([bor]gpu_px, 4);
+                                        var gpu_lit: int = rt_count_non_bg_px([bor]gpu_px, app::DEFAULT_BG_RGB);
+                                        bad = bad + rt_check(
+                                            "embedded GLES3 read_pixels_rgba returns rendered non-uniform frame",
+                                            .len(gpu_px) == (640 * 384 * 4) and gpu_colors >= 3 and gpu_lit > 200,
+                                        );
+
+                                        // Switching identical-dimension Screen A -> Screen B with invalidate_grid leaves no ghost cells.
+                                        var[mut] scr_b: vt::Screen = vt::new_screen(40, 12, app::DEFAULT_FG_RGB, app::DEFAULT_BG_RGB);
+                                        var b_raw: vec[u8] = .str_bytes(esc_k + "[48;2;20;120;60;38;2;255;255;0mSCREEN B CLEAN" + esc_k + "[0m");
+                                        scr_b.feed_u8([bor]b_raw);
+                                        gpu::invalidate_grid([mut, bor]g);
+                                        var _tb: u32 = render::render_screen_embedded_gl([mut, bor]g, [mut, bor]store, [mut, bor]face, cfg, [mut, bor]scr_b, true, true);
+                                        var px_b: vec[u8] = gpu::read_pixels_rgba([mut, bor]g);
+                                        bad = bad + rt_check(
+                                            "invalidate_grid switches identical-dim screens cleanly without ghost cells",
+                                            rt_buffers_differ([bor]gpu_px, [bor]px_b),
+                                        );
+
+                                        // Software cursor + HiDPI scale_120=240 via render_screen_embedded_gl_ex.
+                                        gpu::set_software_cursor([mut, bor]g, 32, 32, 0, true);
+                                        var tex_hd: u32 = render::render_screen_embedded_gl_ex([mut, bor]g, [mut, bor]store, [mut, bor]face, cfg, [mut, bor]scr_b, true, true, 240, false);
+                                        gpu::set_software_cursor([mut, bor]g, 0, 0, 0, false);
+                                        bad = bad + rt_check(
+                                            "software cursor and HiDPI scale_120=240 render cleanly",
+                                            tex_hd != 0 and rt_host_gl_state_matches(exp_fbo, exp_tex2),
+                                        );
+
+                                        // Unopened FontFace (face.ok == false) still renders visible bitmap-fallback text on GPU.
+                                        var[mut] no_face: pfont::FontFace = pfont::open("monospace", 0);
+                                        var[mut] fb_cfg: app::Config = app::default_config();
+                                        fb_cfg.padding = 8;
+                                        fb_cfg.cell_w = 8;
+                                        fb_cfg.cell_h = 16;
+                                        var[mut] scr_fb: vt::Screen = vt::new_screen(40, 12, app::DEFAULT_FG_RGB, app::DEFAULT_BG_RGB);
+                                        var fb_raw: vec[u8] = .str_bytes("BITMAP FALLBACK VISIBLE TEXT");
+                                        scr_fb.feed_u8([bor]fb_raw);
+                                        gpu::invalidate_grid([mut, bor]g);
+                                        var _tfb: u32 = render::render_screen_embedded_gl([mut, bor]g, [mut, bor]store, [mut, bor]no_face, fb_cfg, [mut, bor]scr_fb, true, false);
+                                        var px_fb: vec[u8] = gpu::read_pixels_rgba([mut, bor]g);
+                                        var fb_lit: int = rt_count_non_bg_px([bor]px_fb, app::DEFAULT_BG_RGB);
+                                        bad = bad + rt_check(
+                                            "embedded GPU renders non-blank bitmap fallback text when FontFace is closed",
+                                            not no_face.ok and fb_lit > 100,
+                                        );
+
+                                        var rrc: int = gpu::resize([mut, bor]g, 800, 480);
+                                        bad = bad + rt_check("gpu::resize preserves host GL state", rt_host_gl_state_matches(exp_fbo, exp_tex2));
+                                        var tex_after: u32 = render::render_screen_embedded_gl([mut, bor]g, [mut, bor]store, [mut, bor]face, cfg, [mut, bor]scr, true, true);
+                                        var px_resized: vec[u8] = gpu::read_pixels_rgba([mut, bor]g);
+                                        bad = bad + rt_check(
+                                            "gpu::resize reallocates embedded FBO cleanly to 800x480",
+                                            rrc == 0 and g.width == 800 and g.height == 480 and tex_after != 0 and .len(px_resized) == (800 * 480 * 4),
+                                        );
+
+                                        gpu::close([mut, bor]g);
+                                        bad = bad + rt_check("gpu::close cleans up embedded renderer", not g.ok);
+                                        bad = bad + rt_check("gpu::close preserves host GL state", rt_host_gl_state_matches(exp_fbo, exp_tex2));
+                                    } else {};
+
+                                    var[mut] maj: vec[i32] = { 0 };
+                                    gl::glGetIntegerv(RT_GL_MAJOR_VERSION, [mut, bor]maj);
+                                    var[mut] probe_tex: vec[u32] = { 0 };
+                                    gl::glGenTextures(1, [mut, bor]probe_tex);
+                                    var host_alive: bol = maj[0] >= 3 and probe_tex[0] != 0;
+                                    if (probe_tex[0] != 0) {
+                                        var del_t: vec[u32] = { probe_tex[0] };
+                                        gl::glDeleteTextures(1, [bor]del_t);
+                                    } else {};
+                                    gl::glBindFramebuffer(RT_GL_FRAMEBUFFER, 0);
+                                    if (host_fbo != 0) {
+                                        var del_f: vec[u32] = { host_fbo };
+                                        gl::glDeleteFramebuffers(1, [bor]del_f);
+                                    } else {};
+                                    if (host_tex != 0 or host_tex2 != 0) {
+                                        var del_ht: vec[u32] = { host_tex, host_tex2 };
+                                        gl::glDeleteTextures(2, [bor]del_ht);
+                                    } else {};
+                                    bad = bad + rt_check("host EGL/GLES3 context remains alive after gpu::close", host_alive);
+                                };
+                                var _dc: u32 = egl::eglDestroyContext([bor]dpy, [bor]ctx);
+                            }
+                            * {
+                                std::io::echo_str("  SKIP embedded GLES3 FBO test (eglCreateContext failed)");
+                            }
+                        };
+                        var _td: u32 = egl::eglTerminate([bor]dpy);
+                    };
+                }
+                * {}
+            };
+        };
+    };
+
+    if (has_face) { pfont::close([mut, bor]face); } else {};
+    return bad;
+};

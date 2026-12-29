@@ -1,0 +1,1435 @@
+// Embeddable PTY terminal session manager wiring VT state, input encoding, host events, and /proc inspection.
+
+use std: pkg = {"std"};
+use app: loc = {"../app"};
+use vt: loc = {"../vt"};
+use osc: loc = {"../osc"};
+use input: loc = {"../input"};
+use proc: loc = {"../proc"};
+
+con[exp] EVENT_NONE: int = 0;
+con[exp] EVENT_TITLE: int = 1;
+con[exp] EVENT_BELL: int = 2;
+con[exp] EVENT_CWD: int = 3;
+con[exp] EVENT_CLIPBOARD_WRITE: int = 4;
+con[exp] EVENT_CLIPBOARD_READ: int = 5;
+con[exp] EVENT_HYPERLINK: int = 6;
+con[exp] EVENT_OPEN_URL: int = 7;
+con[exp] EVENT_NOTIFY: int = 8;
+con[exp] EVENT_PROGRESS: int = 9;
+con[exp] EVENT_UIKIT_ACTION: int = 10;
+con[exp] EVENT_LAYER_DIRTY: int = 11;
+con[exp] EVENT_CHILD_EXIT: int = 12;
+con[exp] EVENT_POINTER_SHAPE: int = 13;
+
+con[exp] MOD_SHIFT: int = input::MOD_SHIFT;
+con[exp] MOD_CTRL: int = input::MOD_CTRL;
+con[exp] MOD_ALT: int = input::MOD_ALT;
+con[exp] MOD_SUPER: int = input::MOD_SUPER;
+con[exp] MOD_CAPS: int = input::MOD_CAPS;
+con[exp] MOD_NUM: int = input::MOD_NUM;
+con[exp] MOD_HYPER: int = input::MOD_HYPER;
+con[exp] MOD_META: int = input::MOD_META;
+
+con[exp] KEY_EV_PRESS: int = 1;
+con[exp] KEY_EV_REPEAT: int = 2;
+con[exp] KEY_EV_RELEASE: int = 3;
+
+con[exp] MOUSE_PRESS: int = 1;
+con[exp] MOUSE_RELEASE: int = 2;
+con[exp] MOUSE_MOTION: int = 3;
+con[exp] MOUSE_WHEEL: int = 4;
+
+con[exp] CLIP_TARGET_CLIPBOARD: int = 1;
+con[exp] CLIP_TARGET_PRIMARY: int = 2;
+
+con MAX_POLL_CHUNKS: int = 16;
+con MAX_EXIT_DRAIN_CHUNKS: int = 64;
+con POLL_CHUNK_BYTES: int = 65536;
+con SYNC_TIMEOUT_MS: int = 250;
+con SIGKILL: int = 9;
+
+typ[exp] TermOptions: rec = {
+    cols: int,
+    rows: int,
+    cell_w: int,
+    cell_h: int,
+    scale_120: int,
+    scrollback: int,
+    font_family: str,
+    font_size: int,
+    theme: str,
+    padding: int,
+    shell: str,
+    args: vec[str],
+    cwd: str,
+    env: vec[str],
+    term_env: str,
+};
+
+typ[exp] HostEvent: rec = {
+    kind: int,
+    code: int,
+    value: int,
+    target: str,
+    title: str,
+    payload: str,
+    flag: bol,
+};
+
+typ[exp] Session: rec = {
+    screen: vt::Screen,
+    cfg: app::Config,
+    master_fd: int,
+    child_pid: int,
+    cols: int,
+    rows: int,
+    cell_w: int,
+    cell_h: int,
+    scale_120: int,
+    alive: bol,
+    focused: bol,
+    exit_code: int,
+    events: vec[HostEvent],
+    out_buf: vec[u8],
+    out_off: int,
+    prev_title: str,
+    prev_cwd: str,
+    prev_bell_seq: int,
+    prev_notify_seq: int,
+    prev_progress_state: int,
+    prev_progress_val: int,
+    prev_hyperlink: str,
+    prev_link_count: int,
+    prev_layer_gen: int,
+    sync_start_ms: int,
+    sync_last_seq: int,
+    sel_dragging: bol,
+    sel_moved: bol,
+    sel_rect_pending: bol,
+    sel_press_col: int,
+    sel_press_row: int,
+    dirty: bol,
+};
+
+fun make_event(kind: int, code: int, value: int, target: str, title: str, payload: str, flag: bol): HostEvent = {
+    return {
+        kind = kind,
+        code = code,
+        value = value,
+        target = target,
+        title = title,
+        payload = payload,
+        flag = flag,
+    };
+};
+
+// Map XKB/Wayland modifier bitmask to libterm MOD_* bitmask.
+fun[exp] mods_from_xkb(xkb_mask: int): int = {
+    var[mut] out: int = 0;
+    if (.bit_and(xkb_mask, 1) != 0) { out = .bit_or(out, MOD_SHIFT); } else {};
+    if (.bit_and(xkb_mask, 2) != 0) { out = .bit_or(out, MOD_CAPS); } else {};
+    if (.bit_and(xkb_mask, 4) != 0) { out = .bit_or(out, MOD_CTRL); } else {};
+    if (.bit_and(xkb_mask, 8) != 0) { out = .bit_or(out, MOD_ALT); } else {};
+    if (.bit_and(xkb_mask, 16) != 0) { out = .bit_or(out, MOD_NUM); } else {};
+    if (.bit_and(xkb_mask, 64) != 0) { out = .bit_or(out, MOD_SUPER); } else {};
+    return out;
+};
+
+// Map X11 mouse button numbering (1=left, 2=middle, 3=right) to terminal button indices.
+fun[exp] button_from_x11(btn: int): int = {
+    if (btn == 1) { return 0; } else {};
+    if (btn == 2) { return 1; } else {};
+    if (btn == 3) { return 2; } else {};
+    return btn;
+};
+
+// Map Linux evdev mouse button codes (272=left, 274=middle, 273=right) to terminal button indices.
+fun[exp] button_from_evdev(btn: int): int = {
+    if (btn == 272) { return 0; } else {};
+    if (btn == 274) { return 1; } else {};
+    if (btn == 273) { return 2; } else {};
+    return 0;
+};
+
+fun[exp] default_options(): TermOptions = {
+    return {
+        cols = 80,
+        rows = 24,
+        cell_w = app::DEFAULT_CELL_WIDTH,
+        cell_h = app::DEFAULT_CELL_HEIGHT,
+        scale_120 = 120,
+        scrollback = vt::MAX_SCROLLBACK,
+        font_family = "monospace",
+        font_size = 15,
+        theme = "",
+        padding = app::DEFAULT_PADDING,
+        shell = "",
+        args = {},
+        cwd = "",
+        env = {},
+        term_env = "xterm-256color",
+    };
+};
+
+fun[exp] options_to_config(opts: TermOptions): app::Config = {
+    var[mut] cfg: app::Config = app::default_config();
+    var c: int = .max(1, opts.cols);
+    var r: int = .max(1, opts.rows);
+    var cw: int = .max(1, opts.cell_w);
+    var ch: int = .max(1, opts.cell_h);
+    var pad: int = .max(0, opts.padding);
+    cfg.cell_w = cw;
+    cfg.cell_h = ch;
+    cfg.padding = pad;
+    cfg.width = (c * cw) + (pad * 2);
+    cfg.height = (r * ch) + (pad * 2);
+    if (.len(opts.font_family) > 0) { cfg.font_family = opts.font_family; } else {};
+    if (opts.font_size > 0) { cfg.font_size = opts.font_size; } else {};
+    if (.len(opts.theme) > 0) { cfg.theme = opts.theme; } else {};
+    cfg.shell = opts.shell;
+    cfg.working_directory = opts.cwd;
+    cfg.exec_args = opts.args;
+    if (.len(opts.term_env) > 0) { cfg.term_name = opts.term_env; } else {};
+    var[mut] beh: app::BehaviorConfig = cfg.beh;
+    beh.env_overrides = opts.env;
+    cfg.beh = beh;
+    return cfg;
+};
+
+fun int_vec_to_u8(src[bor]: vec[int]): vec[u8] = {
+    var n: int = .len(src);
+    var[mut] out: vec[u8] = {};
+    var[mut] i: int = 0;
+    loop (i < n) {
+        var b: u8 = .narrow(.bit_and(src[i], 255)) || 0;
+        out.push(b);
+        i = i + 1;
+    };
+    return out;
+};
+
+fun decode_utf8_cps(text: str): vec[int] = {
+    var bs: vec[u8] = .str_bytes(text);
+    var n: int = .len(bs);
+    var[mut] out: vec[int] = {};
+    var[mut] i: int = 0;
+    loop (i < n) {
+        var b0: int = .widen(bs[i]);
+        if (b0 < 128) {
+            out.push(b0);
+            i = i + 1;
+        } else if (b0 >= 192 and b0 < 224 and i + 1 < n) {
+            var b1: int = .widen(bs[i + 1]);
+            out.push(.shl(.bit_and(b0, 31), 6) + .bit_and(b1, 63));
+            i = i + 2;
+        } else if (b0 >= 224 and b0 < 240 and i + 2 < n) {
+            var b1: int = .widen(bs[i + 1]);
+            var b2: int = .widen(bs[i + 2]);
+            out.push(.shl(.bit_and(b0, 15), 12) + .shl(.bit_and(b1, 63), 6) + .bit_and(b2, 63));
+            i = i + 3;
+        } else if (b0 >= 240 and b0 < 248 and i + 3 < n) {
+            var b1: int = .widen(bs[i + 1]);
+            var b2: int = .widen(bs[i + 2]);
+            var b3: int = .widen(bs[i + 3]);
+            out.push(.shl(.bit_and(b0, 7), 18) + .shl(.bit_and(b1, 63), 12) + .shl(.bit_and(b2, 63), 6) + .bit_and(b3, 63));
+            i = i + 4;
+        } else {
+            i = i + 1;
+        };
+    };
+    return out;
+};
+
+fun ascii_unshifted(cp: int): int = {
+    if (cp >= 65 and cp <= 90) { return cp + 32; } else {};
+    if (cp == 33) { return 49; } else {};
+    if (cp == 64) { return 50; } else {};
+    if (cp == 35) { return 51; } else {};
+    if (cp == 36) { return 52; } else {};
+    if (cp == 37) { return 53; } else {};
+    if (cp == 94) { return 54; } else {};
+    if (cp == 38) { return 55; } else {};
+    if (cp == 42) { return 56; } else {};
+    if (cp == 40) { return 57; } else {};
+    if (cp == 41) { return 48; } else {};
+    if (cp == 95) { return 45; } else {};
+    if (cp == 43) { return 61; } else {};
+    if (cp == 123) { return 91; } else {};
+    if (cp == 125) { return 93; } else {};
+    if (cp == 124) { return 92; } else {};
+    if (cp == 58) { return 59; } else {};
+    if (cp == 34) { return 39; } else {};
+    if (cp == 60) { return 44; } else {};
+    if (cp == 62) { return 46; } else {};
+    if (cp == 63) { return 47; } else {};
+    if (cp == 126) { return 96; } else {};
+    return cp;
+};
+
+fun ascii_shifted(cp: int): int = {
+    if (cp >= 97 and cp <= 122) { return cp - 32; } else {};
+    if (cp == 49) { return 33; } else {};
+    if (cp == 50) { return 64; } else {};
+    if (cp == 51) { return 35; } else {};
+    if (cp == 52) { return 36; } else {};
+    if (cp == 53) { return 37; } else {};
+    if (cp == 54) { return 94; } else {};
+    if (cp == 55) { return 38; } else {};
+    if (cp == 56) { return 42; } else {};
+    if (cp == 57) { return 40; } else {};
+    if (cp == 48) { return 41; } else {};
+    if (cp == 45) { return 95; } else {};
+    if (cp == 61) { return 43; } else {};
+    if (cp == 91) { return 123; } else {};
+    if (cp == 93) { return 125; } else {};
+    if (cp == 92) { return 124; } else {};
+    if (cp == 59) { return 58; } else {};
+    if (cp == 39) { return 34; } else {};
+    if (cp == 44) { return 60; } else {};
+    if (cp == 46) { return 62; } else {};
+    if (cp == 47) { return 63; } else {};
+    if (cp == 96) { return 126; } else {};
+    return 0;
+};
+
+// Map X11 special, modifier, keypad, F1-F24, and ASCII keysyms to Linux evdev keycodes.
+fun keysym_to_evdev(keysym: int): int = {
+    if (keysym == 0xFF08 or keysym == 8 or keysym == 127) { return input::KEY_BACKSPACE; } else {};
+    if (keysym == 0xFF09 or keysym == 0xFE20 or keysym == 9) { return input::KEY_TAB; } else {};
+    if (keysym == 0xFF0D or keysym == 13) { return input::KEY_ENTER; } else {};
+    if (keysym == 0xFF13) { return input::KEY_PAUSE; } else {};
+    if (keysym == 0xFF1B or keysym == 27) { return input::KEY_ESC; } else {};
+    if (keysym == 0xFF50 or keysym == 0xFF95) { return input::KEY_HOME; } else {};
+    if (keysym == 0xFF51 or keysym == 0xFF96) { return input::KEY_LEFT; } else {};
+    if (keysym == 0xFF52 or keysym == 0xFF97) { return input::KEY_UP; } else {};
+    if (keysym == 0xFF53 or keysym == 0xFF98) { return input::KEY_RIGHT; } else {};
+    if (keysym == 0xFF54 or keysym == 0xFF99) { return input::KEY_DOWN; } else {};
+    if (keysym == 0xFF55 or keysym == 0xFF9A) { return input::KEY_PAGEUP; } else {};
+    if (keysym == 0xFF56 or keysym == 0xFF9B) { return input::KEY_PAGEDOWN; } else {};
+    if (keysym == 0xFF57 or keysym == 0xFF9C) { return input::KEY_END; } else {};
+    if (keysym == 0xFF61) { return input::KEY_SYSRQ; } else {};
+    if (keysym == 0xFF63 or keysym == 0xFF9E) { return input::KEY_INSERT; } else {};
+    if (keysym == 0xFF67) { return input::KEY_MENU; } else {};
+    if (keysym == 0xFF7F) { return input::KEY_NUMLOCK; } else {};
+    if (keysym == 0xFF8D) { return input::KEY_KPENTER; } else {};
+    if (keysym == 0xFF9F or keysym == 0xFFFF) { return input::KEY_DELETE; } else {};
+    if (keysym == 0xFFAA) { return input::KEY_KPASTERISK; } else {};
+    if (keysym == 0xFFAB) { return input::KEY_KPPLUS; } else {};
+    if (keysym == 0xFFAC) { return input::KEY_KPCOMMA; } else {};
+    if (keysym == 0xFFAD) { return input::KEY_KPMINUS; } else {};
+    if (keysym == 0xFFAE) { return input::KEY_KPDOT; } else {};
+    if (keysym == 0xFFAF) { return input::KEY_KPSLASH; } else {};
+    if (keysym == 0xFFB0) { return input::KEY_KP0; } else {};
+    if (keysym == 0xFFB1) { return input::KEY_KP1; } else {};
+    if (keysym == 0xFFB2) { return input::KEY_KP2; } else {};
+    if (keysym == 0xFFB3) { return input::KEY_KP3; } else {};
+    if (keysym == 0xFFB4) { return input::KEY_KP4; } else {};
+    if (keysym == 0xFFB5) { return input::KEY_KP5; } else {};
+    if (keysym == 0xFFB6) { return input::KEY_KP6; } else {};
+    if (keysym == 0xFFB7) { return input::KEY_KP7; } else {};
+    if (keysym == 0xFFB8) { return input::KEY_KP8; } else {};
+    if (keysym == 0xFFB9) { return input::KEY_KP9; } else {};
+    if (keysym == 0xFFBD) { return input::KEY_KPEQUAL; } else {};
+    if (keysym >= 0xFFBE and keysym <= 0xFFC7) { return input::KEY_F1 + (keysym - 0xFFBE); } else {};
+    if (keysym == 0xFFC8) { return input::KEY_F11; } else {};
+    if (keysym == 0xFFC9) { return input::KEY_F12; } else {};
+    if (keysym >= 0xFFCA and keysym <= 0xFFD5) { return input::KEY_F13 + (keysym - 0xFFCA); } else {};
+    if (keysym == 0xFFE1) { return input::KEY_LSHIFT; } else {};
+    if (keysym == 0xFFE2) { return input::KEY_RSHIFT; } else {};
+    if (keysym == 0xFFE3) { return input::KEY_LCTRL; } else {};
+    if (keysym == 0xFFE4) { return input::KEY_RCTRL; } else {};
+    if (keysym == 0xFFE5) { return input::KEY_CAPSLOCK; } else {};
+    if (keysym == 0xFFE7 or keysym == 0xFFEB) { return input::KEY_LMETA; } else {};
+    if (keysym == 0xFFE8 or keysym == 0xFFEC) { return input::KEY_RMETA; } else {};
+    if (keysym == 0xFFE9) { return input::KEY_LALT; } else {};
+    if (keysym == 0xFFEA) { return input::KEY_RALT; } else {};
+    if (keysym == 32) { return input::KEY_SPACE; } else {};
+    if (keysym == 49 or keysym == 33) { return 2; } else {};
+    if (keysym == 50 or keysym == 64) { return 3; } else {};
+    if (keysym == 51 or keysym == 35) { return 4; } else {};
+    if (keysym == 52 or keysym == 36) { return 5; } else {};
+    if (keysym == 53 or keysym == 37) { return 6; } else {};
+    if (keysym == 54 or keysym == 94) { return 7; } else {};
+    if (keysym == 55 or keysym == 38) { return 8; } else {};
+    if (keysym == 56 or keysym == 42) { return 9; } else {};
+    if (keysym == 57 or keysym == 40) { return 10; } else {};
+    if (keysym == 48 or keysym == 41) { return 11; } else {};
+    if (keysym == 45 or keysym == 95) { return 12; } else {};
+    if (keysym == 61 or keysym == 43) { return 13; } else {};
+    if (keysym == 113 or keysym == 81) { return 16; } else {};
+    if (keysym == 119 or keysym == 87) { return 17; } else {};
+    if (keysym == 101 or keysym == 69) { return 18; } else {};
+    if (keysym == 114 or keysym == 82) { return 19; } else {};
+    if (keysym == 116 or keysym == 84) { return 20; } else {};
+    if (keysym == 121 or keysym == 89) { return 21; } else {};
+    if (keysym == 117 or keysym == 85) { return 22; } else {};
+    if (keysym == 105 or keysym == 73) { return 23; } else {};
+    if (keysym == 111 or keysym == 79) { return 24; } else {};
+    if (keysym == 112 or keysym == 80) { return 25; } else {};
+    if (keysym == 91 or keysym == 123) { return 26; } else {};
+    if (keysym == 93 or keysym == 125) { return 27; } else {};
+    if (keysym == 97 or keysym == 65) { return 30; } else {};
+    if (keysym == 115 or keysym == 83) { return 31; } else {};
+    if (keysym == 100 or keysym == 68) { return 32; } else {};
+    if (keysym == 102 or keysym == 70) { return 33; } else {};
+    if (keysym == 103 or keysym == 71) { return 34; } else {};
+    if (keysym == 104 or keysym == 72) { return 35; } else {};
+    if (keysym == 106 or keysym == 74) { return 36; } else {};
+    if (keysym == 107 or keysym == 75) { return 37; } else {};
+    if (keysym == 108 or keysym == 76) { return 38; } else {};
+    if (keysym == 59 or keysym == 58) { return 39; } else {};
+    if (keysym == 39 or keysym == 34) { return 40; } else {};
+    if (keysym == 96 or keysym == 126) { return 41; } else {};
+    if (keysym == 92 or keysym == 124) { return 43; } else {};
+    if (keysym == 122 or keysym == 90) { return 44; } else {};
+    if (keysym == 120 or keysym == 88) { return 45; } else {};
+    if (keysym == 99 or keysym == 67) { return 46; } else {};
+    if (keysym == 118 or keysym == 86) { return 47; } else {};
+    if (keysym == 98 or keysym == 66) { return 48; } else {};
+    if (keysym == 110 or keysym == 78) { return 49; } else {};
+    if (keysym == 109 or keysym == 77) { return 50; } else {};
+    if (keysym == 44 or keysym == 60) { return 51; } else {};
+    if (keysym == 46 or keysym == 62) { return 52; } else {};
+    if (keysym == 47 or keysym == 63) { return 53; } else {};
+    return 0;
+};
+
+fun hex_digit_val(b: int): int = {
+    if (b >= 48 and b <= 57) { return b - 48; } else {};
+    if (b >= 65 and b <= 70) { return b - 55; } else {};
+    if (b >= 97 and b <= 102) { return b - 87; } else {};
+    return 0 - 1;
+};
+
+fun percent_decode(s: str): str = {
+    var bs: vec[u8] = .str_bytes(s);
+    var n: int = .len(bs);
+    var[mut] out: vec[u8] = {};
+    var[mut] i: int = 0;
+    loop (i < n) {
+        var b: int = .widen(bs[i]);
+        if (b == 37 and i + 2 < n) {
+            var hi: int = hex_digit_val(.widen(bs[i + 1]));
+            var lo: int = hex_digit_val(.widen(bs[i + 2]));
+            if (hi >= 0 and lo >= 0) {
+                var dec: u8 = .narrow(.bit_and((hi * 16) + lo, 255)) || 0;
+                out.push(dec);
+                i = i + 3;
+            } else {
+                out.push(bs[i]);
+                i = i + 1;
+            };
+        } else {
+            out.push(bs[i]);
+            i = i + 1;
+        };
+    };
+    return .str_from_bytes(out);
+};
+
+fun normalize_osc7_cwd(raw: str): str = {
+    if (std::strn::starts_with(raw, "file://")) {
+        var rest: str = std::strn::sub(raw, 7, .len(raw) - 7);
+        var slash: int = std::strn::find(rest, "/");
+        if (slash >= 0) {
+            return percent_decode(std::strn::sub(rest, slash, .len(rest) - slash));
+        } else {};
+    } else {};
+    return percent_decode(raw);
+};
+
+fun screen_layer_sig(scr[bor]: vt::Screen): int = {
+    var[mut] sig: int = .wrapping_add(.wrapping_mul(scr.layer_layout_gen(), 131071), scr.uikit_gen());
+    var[mut] max_l: int = scr.layers_main.max_active_layer;
+    if (scr.in_alt) { max_l = scr.layers_alt.max_active_layer; } else {};
+    var[mut] i: int = 1;
+    loop (i <= max_l and i < vt::MAX_LAYERS) {
+        var[mut] g: int = scr.layers_main.layer_gens[i];
+        if (scr.in_alt) { g = scr.layers_alt.layer_gens[i]; } else {};
+        sig = .wrapping_add(.wrapping_mul(sig, 31), g);
+        i = i + 1;
+    };
+    return sig;
+};
+
+fun fold_tick_ms(cur: int, cand: int): int = {
+    if (cand < 0) { return cur; } else {};
+    if (cur < 0 or cand < cur) { return cand; } else {};
+    return cur;
+};
+
+pro resolve_shell_path(opts: TermOptions): str = {
+    if (.len(opts.shell) > 0) { return opts.shell; } else {};
+    var env_sh: str = std::os::env("SHELL");
+    if (.len(env_sh) > 0) { return env_sh; } else {};
+    return "/bin/sh";
+};
+
+pro[exp] open_headless(opts: TermOptions): Session = {
+    var c: int = .max(1, opts.cols);
+    var r: int = .max(1, opts.rows);
+    var cw: int = .max(1, opts.cell_w);
+    var ch: int = .max(1, opts.cell_h);
+    var[mut] sc: int = opts.scale_120;
+    if (sc <= 0) { sc = 120; } else {};
+    var cfg: app::Config = options_to_config(opts);
+    var[mut] scr: vt::Screen = vt::new_screen(c, r, cfg.fg_rgb, cfg.bg_rgb);
+    if (opts.scrollback >= 0) { scr.set_scrollback_cap(opts.scrollback); } else {};
+    scr.set_pixel_size(c * cw, r * ch, cw, ch);
+    var[mut] tname: str = "xterm-256color";
+    if (.len(opts.term_env) > 0) { tname = opts.term_env; } else {};
+    scr.set_term_name(tname);
+    scr.set_clipboard_policy(cfg.clipboard_read, cfg.clipboard_write);
+    scr.sync_uikit_padding(cfg.padding);
+    var init_title: str = scr.title;
+    var init_lgen: int = screen_layer_sig([bor]scr);
+    var[mut] s: Session = {
+        screen = scr,
+        cfg = cfg,
+        master_fd = 0 - 1,
+        child_pid = 0 - 1,
+        cols = c,
+        rows = r,
+        cell_w = cw,
+        cell_h = ch,
+        scale_120 = sc,
+        alive = false,
+        focused = true,
+        exit_code = 0,
+        events = {},
+        out_buf = {},
+        out_off = 0,
+        prev_title = init_title,
+        prev_cwd = "",
+        prev_bell_seq = 0,
+        prev_notify_seq = 0,
+        prev_progress_state = 0,
+        prev_progress_val = 0,
+        prev_hyperlink = "",
+        prev_link_count = 0,
+        prev_layer_gen = init_lgen,
+        sync_start_ms = 0,
+        sync_last_seq = 0,
+        sel_dragging = false,
+        sel_moved = false,
+        sel_rect_pending = false,
+        sel_press_col = 0,
+        sel_press_row = 0,
+        dirty = true,
+    };
+    if (.len(opts.theme) > 0) {
+        s.apply_theme(opts.theme);
+    } else {};
+    return s;
+};
+
+pro[exp] spawn(opts: TermOptions): Session = {
+    var[mut] s: Session = open_headless(opts);
+    var pty_fds: vec[int] = std::term::pty_open(s.cols, s.rows, s.cols * s.cell_w, s.rows * s.cell_h);
+    if (.len(pty_fds) < 2 or pty_fds[0] < 0 or pty_fds[1] < 0) {
+        if (.len(pty_fds) >= 1 and pty_fds[0] >= 0) { var _c0: int = std::unix::close(pty_fds[0]); } else {};
+        if (.len(pty_fds) >= 2 and pty_fds[1] >= 0) { var _c1: int = std::unix::close(pty_fds[1]); } else {};
+        return s;
+    } else {};
+    var master: int = pty_fds[0];
+    var slave: int = pty_fds[1];
+    var prog: str = resolve_shell_path(opts);
+    var[mut] tname: str = "xterm-256color";
+    if (.len(opts.term_env) > 0) { tname = opts.term_env; } else {};
+    var uenv: vec[str] = opts.env;
+    var env: vec[str] = app::pty_env_overrides_for(tname, "", "", "", false, "disabled", [bor]uenv);
+    var child: int = std::term::pty_spawn(slave, prog, opts.args, opts.cwd, env);
+    var _cs: int = std::unix::close(slave);
+    if (child < 0) {
+        var _cm: int = std::unix::close(master);
+        return s;
+    } else {};
+    var _nb: int = std::unix::set_nonblock(master, true);
+    s.master_fd = master;
+    s.child_pid = child;
+    s.alive = true;
+    return s;
+};
+
+fun[exp] (Session[bor])pty_fd(): int = { return self.master_fd; };
+fun[exp] (Session[bor])is_alive(): bol = { return self.alive; };
+fun[exp] (Session[bor])is_dirty(): bol = { return self.dirty; };
+pro[exp] (Session[mut, bor])clear_dirty(): non = { self.dirty = false; return; };
+pro[exp] (Session[mut, bor])mark_dirty(): non = { self.dirty = true; return; };
+fun[exp] (Session[bor])has_pending_write(): bol = { return self.out_off < .len(self.out_buf); };
+fun[exp] (Session[bor])selected_text(): str = { return self.screen.selected_text(); };
+pro[exp] (Session[mut, bor])clear_selection(): non = { self.screen.clear_selection(); self.dirty = true; return; };
+fun[exp] (Session[bor])view_offset(): int = { return self.screen.view_offset; };
+
+pro[exp] (Session[mut, bor])scroll_up(lines: int): non = {
+    if (lines > 0) { self.screen.scroll_view(lines); self.dirty = true; } else {};
+    return;
+};
+
+pro[exp] (Session[mut, bor])scroll_down(lines: int): non = {
+    if (lines > 0) { self.screen.scroll_view(0 - lines); self.dirty = true; } else {};
+    return;
+};
+
+pro[exp] (Session[mut, bor])scroll_page_up(): non = {
+    var step: int = .max(1, self.rows - 1);
+    self.screen.scroll_view(step);
+    self.dirty = true;
+    return;
+};
+
+pro[exp] (Session[mut, bor])scroll_page_down(): non = {
+    var step: int = .max(1, self.rows - 1);
+    self.screen.scroll_view(0 - step);
+    self.dirty = true;
+    return;
+};
+
+pro[exp] (Session[mut, bor])scroll_to_bottom(): non = {
+    if (self.screen.view_offset != 0) {
+        self.screen.view_offset = 0;
+        self.screen.mark_all_dirty();
+        self.dirty = true;
+    } else {};
+    return;
+};
+
+fun[exp] (Session[bor])px_to_cell(px_x: int, px_y: int): vec[int] = {
+    var pad: int = .max(0, self.cfg.padding);
+    var cw: int = .max(1, self.cell_w);
+    var ch: int = .max(1, self.cell_h);
+    var c: int = app::clamp_cursor((px_x - pad) / cw, self.cols);
+    var r: int = app::clamp_cursor((px_y - pad) / ch, self.rows);
+    return { c, r };
+};
+
+pro[exp] (Session[mut, bor])set_clipboard_policy(read_allow: bol, write_allow: bol): non = {
+    self.cfg.clipboard_read = read_allow;
+    self.cfg.clipboard_write = write_allow;
+    self.screen.set_clipboard_policy(read_allow, write_allow);
+    return;
+};
+
+pro (Session[mut, bor])compact_out_buf(): non = {
+    var total: int = .len(self.out_buf);
+    if (self.out_off >= total) {
+        self.out_buf = {};
+        self.out_off = 0;
+        return;
+    } else {};
+    if (self.out_off > 4096) {
+        var[mut] next: vec[u8] = {};
+        var[mut] i: int = self.out_off;
+        loop (i < total) {
+            next.push(self.out_buf[i]);
+            i = i + 1;
+        };
+        self.out_buf = next;
+        self.out_off = 0;
+    } else {};
+    return;
+};
+
+pro[exp] (Session[mut, bor])flush_write(): int = {
+    if (self.master_fd < 0) { return 0 - 1; } else {};
+    var[mut] sent: int = 0;
+    var[mut] iters: int = 0;
+    loop (self.out_off < .len(self.out_buf) and iters < 32) {
+        var total_b: int = .len(self.out_buf);
+        var rem: int = total_b - self.out_off;
+        var[mut] n: int = 0;
+        if (self.out_off == 0 and rem <= POLL_CHUNK_BYTES) {
+            n = std::unix::write(self.master_fd, self.out_buf);
+        } else {
+            var take: int = .min(rem, POLL_CHUNK_BYTES);
+            var[mut] chunk: vec[u8] = {};
+            var[mut] i: int = 0;
+            loop (i < take) {
+                chunk.push(self.out_buf[self.out_off + i]);
+                i = i + 1;
+            };
+            n = std::unix::write(self.master_fd, chunk);
+        };
+        if (n > 0) {
+            self.out_off = self.out_off + n;
+            sent = sent + n;
+            iters = iters + 1;
+        } else {
+            var ek: int = std::os::error_kind();
+            if (ek == std::os::ERR_WOULD_BLOCK) {
+                break;
+            } else if (ek == std::os::ERR_INTERRUPTED) {
+                iters = iters + 1;
+            } else {
+                self.compact_out_buf();
+                if (sent > 0) { return sent; } else {};
+                return 0 - 1;
+            };
+        };
+    };
+    self.compact_out_buf();
+    return sent;
+};
+
+pro[exp] (Session[mut, bor])write_pty(data[bor]: vec[u8]): int = {
+    if (self.master_fd < 0) { return 0 - 1; } else {};
+    var total: int = .len(data);
+    if (total == 0) { return 0; } else {};
+    var[mut] j: int = 0;
+    loop (j < total) { self.out_buf.push(data[j]); j = j + 1; };
+    var fl: int = self.flush_write();
+    if (fl < 0) { return 0 - 1; } else {};
+    return total;
+};
+
+pro[exp] (Session[mut, bor])write_str(text: str): int = {
+    var bs: vec[u8] = .str_bytes(text);
+    return self.write_pty([bor]bs);
+};
+
+pro (Session[mut, bor])flush_replies(): non = {
+    var rep: vec[int] = self.screen.take_replies();
+    if (.len(rep) == 0 or self.master_fd < 0) { return; } else {};
+    var bs: vec[u8] = int_vec_to_u8([bor]rep);
+    var _w: int = self.write_pty([bor]bs);
+    return;
+};
+
+pro[exp] (Session[mut, bor])send_focus(focused: bol): int = {
+    if (self.focused != focused) { self.dirty = true; } else {};
+    self.focused = focused;
+    if (not self.screen.focus_reporting) { return 0; } else {};
+    var esc: str = .byte_to_str(27);
+    var[mut] seq: str = esc + "[O";
+    if (focused) { seq = esc + "[I"; } else {};
+    if (self.master_fd < 0) { return .len(seq); } else {};
+    return self.write_str(seq);
+};
+
+pro[exp] (Session[mut, bor])reply_clipboard(target: str, text: str, use_bel: bol): int = {
+    var rep: str = osc::format_osc52_reply(target, text, use_bel);
+    if (self.master_fd < 0) {
+        self.screen.push_reply(rep);
+        return .len(rep);
+    } else {};
+    return self.write_str(rep);
+};
+
+pro[exp] (Session[mut, bor])apply_palette(
+    fg_rgb: int,
+    bg_rgb: int,
+    cursor_rgb: int,
+    ansi16[bor]: vec[int],
+): non = {
+    self.cfg.fg_rgb = fg_rgb;
+    self.cfg.bg_rgb = bg_rgb;
+    self.cfg.cursor_rgb = cursor_rgb;
+    var[mut] pal: vec[int] = self.cfg.palette;
+    loop (.len(pal) < 256) { pal.push(0 - 1); };
+    var lim: int = .min(16, .len(ansi16));
+    var[mut] i: int = 0;
+    loop (i < lim) {
+        pal[i] = ansi16[i];
+        i = i + 1;
+    };
+    self.cfg.palette = pal;
+    self.screen.apply_full_theme(
+        fg_rgb, bg_rgb, self.cfg.cursor_shape, [bor]pal,
+        cursor_rgb, self.cfg.cursor_text_rgb, self.cfg.sel_bg_rgb, self.cfg.sel_fg_rgb, true,
+    );
+    self.flush_replies();
+    self.dirty = true;
+    return;
+};
+
+pro[exp] (Session[mut, bor])apply_theme(name: str): non = {
+    var low: str = std::strn::to_lower(std::strn::trim(name));
+    self.cfg.theme = name;
+    self.cfg.active_theme = low;
+    if (low == "tokyo-night" or low == "tokyonight") {
+        var p: vec[int] = {
+            0x15161e, 0xf7768e, 0x9ece6a, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xa9b1d6,
+            0x414868, 0xf7768e, 0x9ece6a, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xc0caf5,
+        };
+        self.apply_palette(0xc0caf5, 0x1a1b26, 0xc0caf5, [bor]p);
+        return;
+    } else if (low == "catppuccin-mocha" or low == "mocha") {
+        var p: vec[int] = {
+            0x45475a, 0xf38ba8, 0xa6e3a1, 0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xbac2de,
+            0x585b70, 0xf38ba8, 0xa6e3a1, 0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xa6adc8,
+        };
+        self.apply_palette(0xcdd6f4, 0x1e1e2e, 0xf5e0dc, [bor]p);
+        return;
+    } else if (low == "catppuccin-latte" or low == "latte" or low == "solarized-light" or low == "light") {
+        var p: vec[int] = {
+            0x5c5f77, 0xd20f39, 0x40a02b, 0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299, 0xacb0be,
+            0x6c6f85, 0xd20f39, 0x40a02b, 0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299, 0xbcc0cc,
+        };
+        self.apply_palette(0x4c4f69, 0xeff1f5, 0xdc8a78, [bor]p);
+        return;
+    } else if (low == "nord") {
+        var p: vec[int] = {
+            0x3b4252, 0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x88c0d0, 0xe5e9f0,
+            0x4c566a, 0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x8fbcbb, 0xeceff4,
+        };
+        self.apply_palette(0xd8dee9, 0x2e3440, 0xd8dee9, [bor]p);
+        return;
+    } else if (low == "dracula") {
+        var p: vec[int] = {
+            0x21222c, 0xff5555, 0x50fa7b, 0xf1fa8c, 0xbd93f9, 0xff79c6, 0x8be9fd, 0xf8f8f2,
+            0x6272a4, 0xff6e6e, 0x69ff94, 0xffffa5, 0xd6acff, 0xff92df, 0xa4ffff, 0xffffff,
+        };
+        self.apply_palette(0xf8f8f2, 0x282a36, 0xf8f8f2, [bor]p);
+        return;
+    } else {};
+    var pal: vec[int] = self.cfg.palette;
+    self.screen.apply_full_theme(
+        self.cfg.fg_rgb, self.cfg.bg_rgb, self.cfg.cursor_shape, [bor]pal,
+        self.cfg.cursor_rgb, self.cfg.cursor_text_rgb, self.cfg.sel_bg_rgb, self.cfg.sel_fg_rgb, true,
+    );
+    self.flush_replies();
+    self.dirty = true;
+    return;
+};
+
+pro[exp] (Session[mut, bor])set_config(cfg: app::Config): non = {
+    self.cfg = cfg;
+    var pal: vec[int] = self.cfg.palette;
+    self.screen.apply_full_theme(
+        self.cfg.fg_rgb, self.cfg.bg_rgb, self.cfg.cursor_shape, [bor]pal,
+        self.cfg.cursor_rgb, self.cfg.cursor_text_rgb, self.cfg.sel_bg_rgb, self.cfg.sel_fg_rgb, true,
+    );
+    self.screen.set_clipboard_policy(self.cfg.clipboard_read, self.cfg.clipboard_write);
+    self.screen.sync_uikit_padding(self.cfg.padding);
+    self.flush_replies();
+    self.dirty = true;
+    return;
+};
+
+pro (Session[mut, bor])collect_events(): non = {
+    if (self.screen.title_dirty or self.screen.title != self.prev_title) {
+        var t: str = self.screen.take_title();
+        self.prev_title = t;
+        self.events.push(make_event(EVENT_TITLE, 0, 0, "", t, t, false));
+    } else {};
+
+    if (self.screen.take_bell()) {
+        self.prev_bell_seq = self.prev_bell_seq + 1;
+        self.events.push(make_event(EVENT_BELL, 0, self.prev_bell_seq, "", "", "", false));
+    } else {};
+
+    if (self.screen.cwd != self.prev_cwd) {
+        self.prev_cwd = self.screen.cwd;
+        self.screen.hooks.cwd_changed = false;
+        self.events.push(make_event(EVENT_CWD, 0, 0, "", "", normalize_osc7_cwd(self.prev_cwd), false));
+    } else {};
+
+    if (self.screen.clipboard_dirty) {
+        var txt: str = self.screen.take_clipboard();
+        self.events.push(make_event(EVENT_CLIPBOARD_WRITE, CLIP_TARGET_CLIPBOARD, 0, "c", "", txt, false));
+    } else {};
+
+    if (self.screen.primary_dirty) {
+        var ptxt: str = self.screen.take_primary();
+        self.events.push(make_event(EVENT_CLIPBOARD_WRITE, CLIP_TARGET_PRIMARY, 0, "p", "", ptxt, false));
+    } else {};
+
+    var creq: vt::ClipReadReq = self.screen.take_clip_read_req();
+    if (creq.active) {
+        self.events.push(make_event(EVENT_CLIPBOARD_READ, creq.target_mask, 0, creq.sel_str, "", "", creq.use_bel));
+    } else {};
+
+    if (self.screen.pointer_dirty) {
+        var shape: str = self.screen.take_pointer_shape();
+        self.events.push(make_event(EVENT_POINTER_SHAPE, 0, 0, "", "", shape, false));
+    } else {};
+
+    var link_n: int = .len(self.screen.link_uris);
+    if (link_n < self.prev_link_count) {
+        self.prev_link_count = link_n;
+    } else {};
+    var[mut] emitted_link: bol = false;
+    loop (self.prev_link_count < link_n) {
+        var luri: str = self.screen.link_uris[self.prev_link_count];
+        self.prev_link_count = self.prev_link_count + 1;
+        if (.len(luri) > 0) {
+            self.events.push(make_event(EVENT_HYPERLINK, 0, self.prev_link_count, "", "", luri, false));
+            emitted_link = true;
+        } else {};
+    };
+    if (self.screen.hyperlink != self.prev_hyperlink) {
+        var prev_hl: str = self.prev_hyperlink;
+        self.prev_hyperlink = self.screen.hyperlink;
+        if (.len(self.prev_hyperlink) == 0 and .len(prev_hl) > 0) {
+            self.events.push(make_event(EVENT_HYPERLINK, 0, 0, "", "", "", false));
+        } else if (not emitted_link and .len(self.prev_hyperlink) > 0) {
+            self.events.push(make_event(EVENT_HYPERLINK, 0, 0, "", "", self.prev_hyperlink, false));
+        } else {};
+    } else {};
+
+    var notes: vec[osc::NotifyEvent] = self.screen.take_notifications();
+    var nn: int = .len(notes);
+    var[mut] ni: int = 0;
+    loop (ni < nn) {
+        var nv: osc::NotifyEvent = notes[ni];
+        self.prev_notify_seq = self.prev_notify_seq + 1;
+        self.events.push(make_event(EVENT_NOTIFY, nv.urgency, self.prev_notify_seq, nv.id, nv.title, nv.body, false));
+        ni = ni + 1;
+    };
+
+    if (self.screen.progress_state != self.prev_progress_state or self.screen.progress_value != self.prev_progress_val) {
+        self.prev_progress_state = self.screen.progress_state;
+        self.prev_progress_val = self.screen.progress_value;
+        self.events.push(make_event(EVENT_PROGRESS, self.prev_progress_state, self.prev_progress_val, "", "", "", false));
+    } else {};
+
+    var lgen: int = screen_layer_sig([bor]self.screen);
+    if (lgen != self.prev_layer_gen) {
+        self.prev_layer_gen = lgen;
+        self.events.push(make_event(EVENT_LAYER_DIRTY, 0, lgen, "", "", "", false));
+    } else {};
+    return;
+};
+
+pro[exp] (Session[mut, bor])feed_bytes(data[bor]: vec[u8]): non = {
+    if (.len(data) == 0) { return; } else {};
+    self.screen.feed_u8(data);
+    self.flush_replies();
+    self.collect_events();
+    self.dirty = true;
+    return;
+};
+
+pro[exp] (Session[mut, bor])feed_str(text: str): non = {
+    var bs: vec[u8] = .str_bytes(text);
+    self.feed_bytes([bor]bs);
+    return;
+};
+
+pro[exp] (Session[mut, bor])tick(now_ms: int): bol = {
+    var[mut] changed: bol = false;
+    if (self.screen.tick_kitty_animations(now_ms)) { changed = true; } else {};
+    if (self.screen.tick_layer_animations(now_ms)) { changed = true; } else {};
+    if (self.screen.tick_osc_uikit(now_ms)) { changed = true; } else {};
+    if (self.screen.tick_osc_toasts(now_ms, self.cfg.instance.toast_ttl_ms)) { changed = true; } else {};
+    if (self.screen.tick_osc_menu(now_ms)) { changed = true; } else {};
+    if (self.screen.tick_osc_popover(now_ms)) { changed = true; } else {};
+    if (self.screen.tick_osc_pills(now_ms)) { changed = true; } else {};
+    if (self.screen.sync_output) {
+        if (self.sync_start_ms == 0 or self.sync_last_seq != self.screen.sync_seq) {
+            self.sync_start_ms = now_ms;
+            self.sync_last_seq = self.screen.sync_seq;
+        } else if ((now_ms - self.sync_start_ms) >= SYNC_TIMEOUT_MS) {
+            self.screen.clear_sync_output();
+            self.sync_start_ms = 0;
+            changed = true;
+        } else {};
+    } else {
+        self.sync_start_ms = 0;
+    };
+    if (changed) { self.dirty = true; } else {};
+    return changed;
+};
+
+fun[exp] (Session[bor])next_tick_ms(now_ms: int): int = {
+    var[mut] out: int = 0 - 1;
+    out = fold_tick_ms(out, self.screen.next_kitty_anim_ms(now_ms));
+    out = fold_tick_ms(out, self.screen.next_osc_uikit_ms(now_ms));
+    out = fold_tick_ms(out, self.screen.next_osc_toast_ms(now_ms, self.cfg.instance.toast_ttl_ms));
+    out = fold_tick_ms(out, self.screen.next_osc_menu_ms(now_ms));
+    out = fold_tick_ms(out, self.screen.next_osc_popover_ms(now_ms));
+    out = fold_tick_ms(out, self.screen.next_osc_pills_ms(now_ms));
+    var[mut] has_lanim: bol = self.screen.layers_main.active_anims > 0;
+    if (self.screen.in_alt) { has_lanim = self.screen.layers_alt.active_anims > 0; } else {};
+    if (has_lanim) { out = fold_tick_ms(out, 16); } else {};
+    if (self.screen.sync_output) {
+        var[mut] rem: int = SYNC_TIMEOUT_MS;
+        if (self.sync_start_ms > 0) { rem = .max(1, SYNC_TIMEOUT_MS - (now_ms - self.sync_start_ms)); } else {};
+        out = fold_tick_ms(out, rem);
+    } else {};
+    return out;
+};
+
+pro[exp] (Session[mut, bor])poll_child_exit(): bol = {
+    if (not self.alive or self.child_pid <= 0) { return false; } else {};
+    if (std::os::child_running(self.child_pid)) { return false; } else {};
+    if (self.master_fd >= 0) {
+        var[mut] extra_i: int = 0;
+        loop (extra_i < MAX_EXIT_DRAIN_CHUNKS) {
+            var tail: vec[u8] = std::unix::read(self.master_fd, POLL_CHUNK_BYTES);
+            if (.len(tail) > 0) {
+                self.screen.feed_u8([bor]tail);
+                self.dirty = true;
+            } else {
+                break;
+            };
+            extra_i = extra_i + 1;
+        };
+        self.collect_events();
+    } else {};
+    self.exit_code = std::os::await_child(self.child_pid);
+    var reaped_pid: int = self.child_pid;
+    self.child_pid = 0 - 1;
+    self.alive = false;
+    self.events.push(make_event(EVENT_CHILD_EXIT, self.exit_code, reaped_pid, "", "", "", false));
+    return true;
+};
+
+pro[exp] (Session[mut, bor])poll_read(): int = {
+    if (self.master_fd < 0) { return 0 - 1; } else {};
+    if (self.has_pending_write()) { var _fw: int = self.flush_write(); } else {};
+    var[mut] total: int = 0;
+    var[mut] eof: bol = false;
+    var[mut] chunks: int = 0;
+    loop (chunks < MAX_POLL_CHUNKS) {
+        var chunk: vec[u8] = std::unix::read(self.master_fd, POLL_CHUNK_BYTES);
+        if (.len(chunk) > 0) {
+            self.screen.feed_u8([bor]chunk);
+            total = total + .len(chunk);
+            chunks = chunks + 1;
+        } else {
+            var ek: int = std::os::error_kind();
+            if (ek == std::os::ERR_WOULD_BLOCK) {
+                break;
+            } else if (ek == std::os::ERR_INTERRUPTED) {
+                chunks = chunks + 1;
+            } else {
+                eof = true;
+                break;
+            };
+        };
+    };
+    if (total > 0) {
+        self.flush_replies();
+        self.collect_events();
+        self.dirty = true;
+    } else {};
+    var _ex: bol = self.poll_child_exit();
+    if (total == 0 and (eof or not self.alive)) { return 0 - 1; } else {};
+    return total;
+};
+
+pro[exp] (Session[mut, bor])poll_wait(timeout_ms: int): int = {
+    if (self.master_fd < 0) { return 0 - 1; } else {};
+    var[mut] ev_mask: int = std::unix::POLL_IN;
+    if (self.has_pending_write()) { ev_mask = .bit_or(ev_mask, std::unix::POLL_OUT); } else {};
+    var _ready: vec[int] = std::unix::poll({ self.master_fd }, { ev_mask }, timeout_ms);
+    return self.poll_read();
+};
+
+pro (Session[mut, bor])on_typing_input(): non = {
+    if (self.screen.view_offset != 0) {
+        self.screen.view_offset = 0;
+        self.screen.mark_all_dirty();
+        self.dirty = true;
+    } else {};
+    if (self.cfg.selection_clear_on_typing and self.screen.sel_active) {
+        self.screen.clear_selection();
+        self.dirty = true;
+    } else {};
+    return;
+};
+
+pro[exp] (Session[mut, bor])send_key_ex(keysym: int, mods: int, text: str, ev_type: int): int = {
+    if (ev_type != KEY_EV_RELEASE) { self.on_typing_input(); } else {};
+    var cps: vec[int] = decode_utf8_cps(text);
+    var n_cps: int = .len(cps);
+    var has_mod_ctrl_alt_sup: bol = input::has_ctrl(mods) or input::has_alt(mods) or input::has_super(mods);
+    if (n_cps > 1 and ev_type != KEY_EV_RELEASE and not has_mod_ctrl_alt_sup) {
+        if (self.screen.kitty_kbd_flags > 0 and .bit_and(self.screen.kitty_kbd_flags, input::KITTY_REPORT_TEXT) != 0) {
+            var kenc: vec[int] = input::encode_kitty_text_cps(0, 0, 0, [bor]cps, mods, ev_type, self.screen.kitty_kbd_flags);
+            var kbs: vec[u8] = int_vec_to_u8([bor]kenc);
+            if (.len(kbs) == 0) { return 0; } else {};
+            if (self.master_fd < 0) { return .len(kbs); } else {};
+            return self.write_pty([bor]kbs);
+        } else {
+            var rbs: vec[u8] = .str_bytes(text);
+            if (self.master_fd < 0) { return .len(rbs); } else {};
+            return self.write_pty([bor]rbs);
+        };
+    } else {};
+
+    var[mut] ks_cp: int = 0;
+    if (keysym >= 0x01000000 and keysym <= 0x0110FFFF) {
+        ks_cp = keysym - 0x01000000;
+    } else if (keysym >= 32 and keysym <= 0x10FFFF and (keysym < 0xFE00 or keysym > 0xFFFF)) {
+        ks_cp = keysym;
+    } else {};
+
+    var[mut] evdev: int = keysym_to_evdev(keysym);
+    var[mut] txt_cp: int = 0;
+    if (n_cps == 1) { txt_cp = cps[0]; } else {};
+    if (txt_cp > 0 and (txt_cp < 32 or txt_cp == 127) and (keysym > 0 or evdev > 0)) {
+        txt_cp = 0;
+    } else {};
+
+    var[mut] cp: int = txt_cp;
+    if (cp == 0) { cp = ks_cp; } else {};
+    if (evdev == 0 and cp >= 32 and cp < 127) {
+        evdev = keysym_to_evdev(cp);
+    } else {};
+
+    if (n_cps == 0 and evdev > 0 and cp >= 32 and cp < 127) {
+        var unsh_k: int = ascii_unshifted(cp);
+        if (cp == unsh_k and (input::has_shift(mods) or input::has_caps(mods))) {
+            var sh_k: int = ascii_shifted(cp);
+            if (sh_k > 0) {
+                if (input::has_shift(mods) or (cp >= 97 and cp <= 122)) { cp = sh_k; } else {};
+            } else {};
+        } else {};
+    } else {};
+
+    var[mut] unshifted_cp: int = ascii_unshifted(cp);
+    if (unshifted_cp <= 0 and evdev > 0) { unshifted_cp = input::evdev_to_ascii(evdev, false); } else {};
+    var[mut] shifted_cp: int = ascii_shifted(unshifted_cp);
+    if (shifted_cp == 0 and cp != unshifted_cp) { shifted_cp = cp; } else {};
+    var base_cp: int = input::evdev_to_ascii(evdev, false);
+
+    var enc: vec[int] = input::encode_key_full(
+        evdev, cp, unshifted_cp, shifted_cp, base_cp, keysym, mods, ev_type,
+        self.screen.app_cursor_keys, self.screen.app_keypad,
+        self.screen.kitty_kbd_flags, self.screen.modify_other_keys,
+        self.screen.backarrow_bs, self.screen.lnm,
+    );
+    var[mut] bs: vec[u8] = int_vec_to_u8([bor]enc);
+    if (.len(bs) == 0 and ev_type != KEY_EV_RELEASE and .len(text) > 0 and self.screen.kitty_kbd_flags == 0) {
+        bs = .str_bytes(text);
+    } else {};
+    if (.len(bs) == 0) { return 0; } else {};
+    if (self.master_fd < 0) { return .len(bs); } else {};
+    return self.write_pty([bor]bs);
+};
+
+pro[exp] (Session[mut, bor])send_key(keysym: int, mods: int, text: str, pressed: bol): int = {
+    var[mut] ev_t: int = KEY_EV_PRESS;
+    if (not pressed) { ev_t = KEY_EV_RELEASE; } else {};
+    return self.send_key_ex(keysym, mods, text, ev_t);
+};
+
+pro[exp] (Session[mut, bor])send_evdev_key_ex(evdev_code: int, text: str, mods: int, ev_type: int): int = {
+    if (ev_type != KEY_EV_RELEASE) { self.on_typing_input(); } else {};
+    var cps: vec[int] = decode_utf8_cps(text);
+    var[mut] cp: int = 0;
+    if (.len(cps) == 1) {
+        var c0: int = cps[0];
+        if (c0 >= 32 and c0 != 127) { cp = c0; } else {};
+    } else {};
+    var base_cp: int = input::evdev_to_ascii(evdev_code, false);
+    var[mut] unshifted_cp: int = base_cp;
+    if (unshifted_cp <= 0 and cp > 0) { unshifted_cp = ascii_unshifted(cp); } else {};
+    var[mut] shifted_cp: int = ascii_shifted(unshifted_cp);
+    if (shifted_cp == 0 and cp != unshifted_cp) { shifted_cp = cp; } else {};
+    var enc: vec[int] = input::encode_key_full(
+        evdev_code, cp, unshifted_cp, shifted_cp, base_cp, 0, mods, ev_type,
+        self.screen.app_cursor_keys, self.screen.app_keypad,
+        self.screen.kitty_kbd_flags, self.screen.modify_other_keys,
+        self.screen.backarrow_bs, self.screen.lnm,
+    );
+    var bs: vec[u8] = int_vec_to_u8([bor]enc);
+    if (.len(bs) == 0) { return 0; } else {};
+    if (self.master_fd < 0) { return .len(bs); } else {};
+    return self.write_pty([bor]bs);
+};
+
+pro[exp] (Session[mut, bor])send_evdev_key(evdev_code: int, cp: int, mods: int, pressed: bol): int = {
+    if (pressed) { self.on_typing_input(); } else {};
+    var[mut] ev_t: int = KEY_EV_PRESS;
+    if (not pressed) { ev_t = KEY_EV_RELEASE; } else {};
+    var[mut] eff_cp: int = cp;
+    if (eff_cp > 0 and (eff_cp < 32 or eff_cp == 127) and evdev_code > 0) { eff_cp = 0; } else {};
+    var base_cp: int = input::evdev_to_ascii(evdev_code, false);
+    var[mut] unshifted_cp: int = base_cp;
+    if (unshifted_cp <= 0 and eff_cp > 0) { unshifted_cp = ascii_unshifted(eff_cp); } else {};
+    var[mut] shifted_cp: int = ascii_shifted(unshifted_cp);
+    if (shifted_cp == 0 and eff_cp != unshifted_cp) { shifted_cp = eff_cp; } else {};
+    var enc: vec[int] = input::encode_key_full(
+        evdev_code, eff_cp, unshifted_cp, shifted_cp, base_cp, 0, mods, ev_t,
+        self.screen.app_cursor_keys, self.screen.app_keypad,
+        self.screen.kitty_kbd_flags, self.screen.modify_other_keys,
+        self.screen.backarrow_bs, self.screen.lnm,
+    );
+    var bs: vec[u8] = int_vec_to_u8([bor]enc);
+    if (.len(bs) == 0) { return 0; } else {};
+    if (self.master_fd < 0) { return .len(bs); } else {};
+    return self.write_pty([bor]bs);
+};
+
+pro[exp] (Session[mut, bor])send_mouse_ex(
+    button: int,
+    col: int,
+    row: int,
+    px_x: int,
+    px_y: int,
+    mods: int,
+    kind: int,
+    clicks: int,
+): int = {
+    var c: int = app::clamp_cursor(col, self.cols);
+    var r: int = app::clamp_cursor(row, self.rows);
+    var cw: int = .max(1, self.cell_w);
+    var ch: int = .max(1, self.cell_h);
+    var pad: int = .max(0, self.cfg.padding);
+    var[mut] px: int = px_x;
+    var[mut] py: int = px_y;
+    if (px <= 0 and c > 0) { px = pad + (c * cw); } else {};
+    if (py <= 0 and r > 0) { py = pad + (r * ch); } else {};
+
+    if (kind == MOUSE_MOTION) {
+        var prev_hov: str = self.screen.palette.uikit.hover_id;
+        var prev_rep: int = .len(self.screen.replies);
+        var _hm: bol = self.screen.osc_uikit_pointer_move(px, py, pad, pad, cw, ch);
+        if (self.screen.palette.uikit.hover_id != prev_hov or .len(self.screen.replies) > prev_rep) {
+            self.flush_replies();
+            self.dirty = true;
+        } else {};
+    } else {};
+    if ((kind == MOUSE_PRESS or kind == MOUSE_RELEASE) and button == 0) {
+        var prev_pid: str = self.screen.palette.uikit.pressed_id;
+        var before_rep: int = .len(self.screen.replies);
+        var hit_ui: bol = self.screen.osc_uikit_pointer_button(px, py, pad, pad, cw, ch, kind == MOUSE_PRESS, self.cfg.fg_rgb);
+        if (hit_ui) {
+            var did_click: bol = (kind == MOUSE_RELEASE and .len(prev_pid) > 0 and .len(self.screen.replies) > before_rep);
+            self.flush_replies();
+            if (did_click) {
+                self.events.push(make_event(EVENT_UIKIT_ACTION, 0, 0, prev_pid, "", "click", false));
+            } else {};
+            self.dirty = true;
+            return 1;
+        } else {};
+    } else {};
+
+    var bypass_mouse: bol = self.cfg.mouse_shift_capture and input::has_shift(mods);
+    if (self.screen.mouse_mode > 0 and not bypass_mouse) {
+        var fmt: int = input::mouse_format_for(
+            self.screen.mouse_sgr_pixels, self.screen.mouse_sgr,
+            self.screen.mouse_urxvt, self.screen.mouse_utf8,
+        );
+        var[mut] mbtn: int = button;
+        var[mut] pressed: bol = true;
+        if (kind == MOUSE_RELEASE) {
+            pressed = false;
+        } else if (kind == MOUSE_WHEEL) {
+            if (button == 0) { return 0; } else {};
+            if (button < 0) {
+                mbtn = 64;
+            } else if (button < 64) {
+                mbtn = 65;
+            } else {};
+        } else if (kind == MOUSE_MOTION) {
+            if (self.screen.mouse_mode < 1002) { return 0; } else {};
+            if (button < 0) {
+                if (self.screen.mouse_mode < 1003) { return 0; } else {};
+                mbtn = 35;
+            } else {
+                mbtn = button + 32;
+            };
+        } else {};
+        var max_px: int = .max(1, self.cols * cw);
+        var max_py: int = .max(1, self.rows * ch);
+        var cl_px: int = .min(.max(0, px - pad), max_px);
+        var cl_py: int = .min(.max(0, py - pad), max_py);
+        var enc: vec[int] = input::encode_mouse_event(
+            self.screen.mouse_mode, fmt, mbtn, mods, c, r, cl_px, cl_py, pressed,
+        );
+        if (.len(enc) == 0) { return 0; } else {};
+        var bs: vec[u8] = int_vec_to_u8([bor]enc);
+        if (self.master_fd < 0) { return .len(bs); } else {};
+        return self.write_pty([bor]bs);
+    } else {};
+
+    if (kind == MOUSE_PRESS and button == 0) {
+        if (input::has_ctrl(mods)) {
+            var u: str = self.screen.url_at(c, r);
+            if (.len(u) > 0) {
+                self.sel_dragging = false;
+                self.sel_moved = false;
+                self.events.push(make_event(EVENT_OPEN_URL, 0, 0, "", "", u, false));
+                return 0;
+            } else {};
+        } else {};
+        if (clicks >= 2) {
+            self.screen.start_selection(c, r, clicks, false);
+            self.sel_dragging = true;
+            self.sel_moved = true;
+            self.dirty = true;
+            return 0;
+        } else {};
+        if (self.screen.sel_active) {
+            self.screen.clear_selection();
+            self.dirty = true;
+        } else {};
+        self.sel_press_col = c;
+        self.sel_press_row = r;
+        self.sel_rect_pending = input::has_alt(mods);
+        self.sel_dragging = true;
+        self.sel_moved = false;
+        return 0;
+    } else {};
+    if (kind == MOUSE_RELEASE and button == 0) {
+        self.sel_dragging = false;
+        self.sel_moved = false;
+        return 0;
+    } else {};
+    if (kind == MOUSE_MOTION) {
+        if (self.sel_dragging) {
+            if (not self.sel_moved and (c != self.sel_press_col or r != self.sel_press_row or row < 0 or row >= self.rows)) {
+                self.screen.start_selection(self.sel_press_col, self.sel_press_row, 1, self.sel_rect_pending);
+                self.sel_moved = true;
+            } else {};
+            if (self.sel_moved) {
+                if (row < 0) {
+                    self.screen.autoscroll_drag(0 - 1, c, 1);
+                } else if (row >= self.rows) {
+                    self.screen.autoscroll_drag(1, c, 1);
+                } else {
+                    self.screen.extend_selection(c, r);
+                };
+                self.dirty = true;
+            } else {};
+            return 0;
+        } else {
+            var old_u: str = self.screen.hover_url;
+            self.screen.set_hover_url(c, r, input::has_ctrl(mods));
+            if (self.screen.hover_url != old_u) { self.dirty = true; } else {};
+            return 0;
+        };
+    } else {};
+    if (kind == MOUSE_WHEEL) {
+        if (button == 66 or button == 67 or button == 0) { return 0; } else {};
+        var up: bol = (button == 64 or button < 0);
+        var lines: int = .max(1, self.cfg.mouse_scroll_multiplier);
+        if (self.screen.in_alt and self.screen.alt_scroll) {
+            var enc: vec[int] = input::encode_alt_scroll(up, self.screen.app_cursor_keys, lines);
+            var bs: vec[u8] = int_vec_to_u8([bor]enc);
+            if (self.master_fd < 0) { return .len(bs); } else {};
+            return self.write_pty([bor]bs);
+        } else {
+            if (up) { self.screen.scroll_view(lines); } else { self.screen.scroll_view(0 - lines); };
+            self.dirty = true;
+        };
+    } else {};
+    return 0;
+};
+
+pro[exp] (Session[mut, bor])send_mouse(
+    button: int,
+    col: int,
+    row: int,
+    px_x: int,
+    px_y: int,
+    mods: int,
+    kind: int,
+): int = {
+    return self.send_mouse_ex(button, col, row, px_x, px_y, mods, kind, 1);
+};
+
+pro[exp] (Session[mut, bor])send_paste(text: str): int = {
+    self.on_typing_input();
+    var enc: vec[int] = input::wrap_paste(text, self.screen.bracketed_paste);
+    if (.len(enc) == 0) { return 0; } else {};
+    var bs: vec[u8] = int_vec_to_u8([bor]enc);
+    if (self.master_fd < 0) { return .len(bs); } else {};
+    return self.write_pty([bor]bs);
+};
+
+pro[exp] (Session[mut, bor])resize(cols: int, rows: int, cell_w: int, cell_h: int): non = {
+    var nc: int = .max(1, cols);
+    var nr: int = .max(1, rows);
+    var[mut] cw: int = self.cell_w;
+    var[mut] ch: int = self.cell_h;
+    if (cell_w > 0) { cw = cell_w; } else {};
+    if (cell_h > 0) { ch = cell_h; } else {};
+    if (nc == self.cols and nr == self.rows and cw == self.cell_w and ch == self.cell_h) { return; } else {};
+    self.cell_w = cw;
+    self.cell_h = ch;
+    self.cols = nc;
+    self.rows = nr;
+    var pad: int = .max(0, self.cfg.padding);
+    self.cfg.cell_w = cw;
+    self.cfg.cell_h = ch;
+    self.cfg.width = (nc * cw) + (pad * 2);
+    self.cfg.height = (nr * ch) + (pad * 2);
+    self.screen.resize(nc, nr);
+    self.screen.set_pixel_size(nc * cw, nr * ch, cw, ch);
+    if (self.master_fd >= 0) {
+        var _rz: int = std::term::pty_resize(self.master_fd, nc, nr, nc * cw, nr * ch);
+        if (self.screen.inband_resize) {
+            var esc: str = .byte_to_str(27);
+            var seq: str = esc + "[48;" + std::fmt::int_to_str(nr) + ";" + std::fmt::int_to_str(nc) + ";"
+            + std::fmt::int_to_str(nr * ch) + ";" + std::fmt::int_to_str(nc * cw) + "t";
+            var _w: int = self.write_str(seq);
+        } else {};
+    } else {};
+    self.dirty = true;
+    return;
+};
+
+pro[exp] (Session[mut, bor])resize_px(px_w: int, px_h: int, cell_w: int, cell_h: int): non = {
+    var[mut] cw: int = self.cell_w;
+    var[mut] ch: int = self.cell_h;
+    if (cell_w > 0) { cw = cell_w; } else {};
+    if (cell_h > 0) { ch = cell_h; } else {};
+    var pad: int = .max(0, self.cfg.padding);
+    var nc: int = .max(1, (px_w - (pad * 2)) / cw);
+    var nr: int = .max(1, (px_h - (pad * 2)) / ch);
+    self.resize(nc, nr, cw, ch);
+    return;
+};
+
+pro[exp] (Session[mut, bor])drain_events(): vec[HostEvent] = {
+    var out: vec[HostEvent] = self.events;
+    self.events = {};
+    return out;
+};
+
+pro[exp] (Session[bor])proc_snapshot(): proc::ProcSnapshot = {
+    return proc::snapshot(self.master_fd, self.child_pid, self.screen.cwd);
+};
+
+pro[exp] (Session[mut, bor])close(): non = {
+    if (self.child_pid > 0) {
+        if (std::os::child_running(self.child_pid)) {
+            var _sig: int = std::os::signal_child(self.child_pid, std::os::SIGHUP);
+            var no_fds: vec[int] = {};
+            var no_evs: vec[int] = {};
+            var[mut] wait_i: int = 0;
+            loop (wait_i < 10 and std::os::child_running(self.child_pid)) {
+                var _slp: vec[int] = std::unix::poll(no_fds, no_evs, 15);
+                wait_i = wait_i + 1;
+            };
+            if (std::os::child_running(self.child_pid)) {
+                var _kill: int = std::os::signal_child(self.child_pid, SIGKILL);
+            } else {};
+        } else {};
+        self.exit_code = std::os::await_child(self.child_pid);
+        self.child_pid = 0 - 1;
+    } else {};
+    if (self.master_fd >= 0) {
+        var _cl: int = std::unix::close(self.master_fd);
+        self.master_fd = 0 - 1;
+    } else {};
+    self.out_buf = {};
+    self.out_off = 0;
+    self.alive = false;
+    return;
+};
+
+pro[exp] (Session[mut, bor])close_now(): non = {
+    if (self.child_pid > 0) {
+        if (std::os::child_running(self.child_pid)) {
+            var _hup: int = std::os::signal_child(self.child_pid, std::os::SIGHUP);
+            var _kill: int = std::os::signal_child(self.child_pid, SIGKILL);
+        } else {};
+        self.exit_code = std::os::await_child(self.child_pid);
+        self.child_pid = 0 - 1;
+    } else {};
+    if (self.master_fd >= 0) {
+        var _cl: int = std::unix::close(self.master_fd);
+        self.master_fd = 0 - 1;
+    } else {};
+    self.out_buf = {};
+    self.out_off = 0;
+    self.alive = false;
+    return;
+};

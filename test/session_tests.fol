@@ -1,0 +1,289 @@
+// Tier-2 PTY Session tests: headless events, live PTY spawn/read/write/resize, input, /proc, and clean close.
+
+fun sess_screen_contains(s[bor]: session::Session, needle: str): bol = {
+    var[mut] r: int = 0;
+    loop (r < s.screen.rows) {
+        if (std::strn::contains(s.screen.row_ascii_line(r), needle)) { return true; } else {};
+        r = r + 1;
+    };
+    return false;
+};
+
+pro[exp] run_session_tests(): int = {
+    var[mut] bad: int = 0;
+    var esc: str = .byte_to_str(27);
+    var bel: str = .byte_to_str(7);
+    var st: str = esc + "\\";
+
+    std::io::echo_str("[session tests]");
+
+    // 1. TermOptions defaults, Config conversion, and host input mappers.
+    var[mut] opts: session::TermOptions = session::default_options();
+    opts.cols = 100;
+    opts.rows = 30;
+    opts.font_family = "JetBrains Mono";
+    opts.font_size = 14;
+    var cfg: app::Config = session::options_to_config(opts);
+    bad = bad + expect_true(
+        "options_to_config and host mod/button mappers work",
+        cfg.font_family == "JetBrains Mono"
+        and cfg.font_size == 14
+        and opts.scale_120 == 120
+        and cfg.width == (100 * opts.cell_w) + (opts.padding * 2)
+        and cfg.height == (30 * opts.cell_h) + (opts.padding * 2)
+        and session::mods_from_xkb(4) == session::MOD_CTRL
+        and session::mods_from_xkb(8) == session::MOD_ALT
+        and session::mods_from_xkb(64) == session::MOD_SUPER
+        and session::mods_from_xkb(1 + 2 + 16) == (session::MOD_SHIFT + session::MOD_CAPS + session::MOD_NUM)
+        and session::button_from_x11(1) == 0
+        and session::button_from_x11(2) == 1
+        and session::button_from_x11(3) == 2
+        and session::button_from_evdev(272) == 0
+        and session::button_from_evdev(274) == 1
+        and session::button_from_evdev(273) == 2
+    );
+
+    // 2. Headless session host events (title, bell, percent-decoded cwd, clipboard, pointer, hyperlink, progress, notify, layers).
+    var[mut] hs: session::Session = session::open_headless(session::default_options());
+    hs.set_clipboard_policy(true, true);
+    hs.feed_str(
+        esc + "]2;headless-title" + bel
+        + bel
+        + esc + "]7;file://host/home/my%20dir" + st
+        + esc + "]52;c;dGVzdA==" + bel
+        + esc + "]52;c;?" + bel
+        + esc + "]22;pointer" + bel
+        + esc + "]8;;https://example.org" + st + "link" + esc + "]8;;" + st
+        + esc + "]9;4;2;50" + bel
+        + esc + "]777;notify;Alert;Body" + st
+        + esc + "]44200;alloc;name=ov;z=5;pin=1;quiet=1" + st
+        + esc + "]44600;set;id=okbtn;role=button;x=0;y=2;w=8;h=1;text=OK;clickable=1" + st
+    );
+    var evs: vec[session::HostEvent] = hs.drain_events();
+    var[mut] saw_title: bol = false;
+    var[mut] saw_bell: bol = false;
+    var[mut] saw_cwd: bol = false;
+    var[mut] saw_clip_w: bol = false;
+    var[mut] saw_clip_r: bol = false;
+    var[mut] saw_ptr: bol = false;
+    var[mut] saw_link: bol = false;
+    var[mut] saw_prog: bol = false;
+    var[mut] saw_notify: bol = false;
+    var[mut] saw_layer: bol = false;
+    var[mut] i: int = 0;
+    loop (i < .len(evs)) {
+        var ev: session::HostEvent = evs[i];
+        if (ev.kind == session::EVENT_TITLE and ev.payload == "headless-title") { saw_title = true; } else {};
+        if (ev.kind == session::EVENT_BELL) { saw_bell = true; } else {};
+        if (ev.kind == session::EVENT_CWD and ev.payload == "/home/my dir") { saw_cwd = true; } else {};
+        if (ev.kind == session::EVENT_CLIPBOARD_WRITE and ev.payload == "test") { saw_clip_w = true; } else {};
+        if (ev.kind == session::EVENT_CLIPBOARD_READ and ev.target == "c") { saw_clip_r = true; } else {};
+        if (ev.kind == session::EVENT_POINTER_SHAPE and ev.payload == "pointer") { saw_ptr = true; } else {};
+        if (ev.kind == session::EVENT_HYPERLINK and ev.payload == "https://example.org") { saw_link = true; } else {};
+        if (ev.kind == session::EVENT_PROGRESS and ev.code == 2 and ev.value == 50) { saw_prog = true; } else {};
+        if (ev.kind == session::EVENT_NOTIFY and ev.title == "Alert" and ev.payload == "Body") { saw_notify = true; } else {};
+        if (ev.kind == session::EVENT_LAYER_DIRTY) { saw_layer = true; } else {};
+        i = i + 1;
+    };
+    bad = bad + expect_true(
+        "headless session emits all OSC host events including %20 CWD and pointer shape",
+        saw_title and saw_bell and saw_cwd and saw_clip_w and saw_clip_r and saw_ptr
+        and saw_link and saw_prog and saw_notify and saw_layer
+        and .len(hs.drain_events()) == 0
+    );
+
+    // Ctrl+Click URL, UIKit padded hit vs release-outside rejection, px_to_cell, resize_px, dirty, and apply_palette.
+    var _mc: int = hs.send_mouse(0, 1, 0, 28, 24, input::MOD_CTRL, session::MOUSE_PRESS);
+    var _uo_p: int = hs.send_mouse(0, 1, 2, 28, 56, 0, session::MOUSE_PRESS);
+    var _uo_r: int = hs.send_mouse(0, 10, 5, 200, 120, 0, session::MOUSE_RELEASE);
+    var outside_evs: vec[session::HostEvent] = hs.drain_events();
+    var[mut] saw_open_url: bol = false;
+    var[mut] false_uikit: bol = false;
+    var[mut] oi: int = 0;
+    loop (oi < .len(outside_evs)) {
+        if (outside_evs[oi].kind == session::EVENT_OPEN_URL and outside_evs[oi].payload == "https://example.org") { saw_open_url = true; } else {};
+        if (outside_evs[oi].kind == session::EVENT_UIKIT_ACTION) { false_uikit = true; } else {};
+        oi = oi + 1;
+    };
+    var _up: int = hs.send_mouse(0, 1, 2, 28, 56, 0, session::MOUSE_PRESS);
+    var _ur: int = hs.send_mouse(0, 1, 2, 28, 56, 0, session::MOUSE_RELEASE);
+    var mevs: vec[session::HostEvent] = hs.drain_events();
+    var[mut] saw_uikit: bol = false;
+    var[mut] mi: int = 0;
+    loop (mi < .len(mevs)) {
+        if (mevs[mi].kind == session::EVENT_UIKIT_ACTION and mevs[mi].target == "okbtn") { saw_uikit = true; } else {};
+        mi = mi + 1;
+    };
+    var cell_xy: vec[int] = hs.px_to_cell(20 + 16, 20 + 32);
+    hs.clear_dirty();
+    var dirty_cleared: bol = not hs.is_dirty();
+    var pal16: vec[int] = {
+        0x111111, 0xff0000, 0x00ff00, 0xffff00, 0x0000ff, 0xff00ff, 0x00ffff, 0xeeeeee,
+        0x333333, 0xff5555, 0x55ff55, 0xffff55, 0x5555ff, 0xff55ff, 0x55ffff, 0xffffff,
+    };
+    hs.apply_palette(0xccddee, 0x102030, 0x445566, [bor]pal16);
+    var dirty_after_pal: bol = hs.is_dirty() and hs.screen.default_fg == 0xccddee and hs.screen.default_bg == 0x102030;
+    hs.resize_px(850, 544, 9, 18);
+    bad = bad + expect_true(
+        "padded UIKit hit/outside-release, px_to_cell, dirty flags, apply_palette, and resize_px work",
+        saw_open_url and not false_uikit and saw_uikit
+        and cell_xy[0] == 2 and cell_xy[1] == 2
+        and dirty_cleared and dirty_after_pal
+        and hs.cols == 90 and hs.rows == 28 and hs.cfg.cell_w == 9 and hs.cfg.cell_h == 18
+        and hs.screen.px_w == (90 * 9) and hs.screen.px_h == (28 * 18)
+    );
+
+    // Scrollback navigation and typing snap-to-bottom.
+    var[mut] sb: session::Session = session::open_headless(session::default_options());
+    sb.resize(20, 4, 8, 16);
+    sb.feed_str("L1\r\nL2\r\nL3\r\nL4\r\nL5\r\nL6\r\nL7\r\nL8");
+    sb.scroll_up(3);
+    var scrolled_up: bol = sb.view_offset() > 0;
+    var _snap_k: int = sb.send_key(97, 0, "a", true);
+    bad = bad + expect_true(
+        "scroll_up shifts viewport and typing snaps view_offset back to 0",
+        scrolled_up and sb.view_offset() == 0
+    );
+
+    // Mouse selection drag stops on release so subsequent motion does not corrupt selection.
+    var[mut] ms: session::Session = session::open_headless(session::default_options());
+    ms.feed_str("hello world terminal");
+    var _mp: int = ms.send_mouse(0, 0, 0, 0, 0, 0, session::MOUSE_PRESS);
+    var _md: int = ms.send_mouse(0, 4, 0, 32, 0, 0, session::MOUSE_MOTION);
+    var _mr: int = ms.send_mouse(0, 4, 0, 32, 0, 0, session::MOUSE_RELEASE);
+    var _ma: int = ms.send_mouse(0, 15, 0, 120, 0, 0, session::MOUSE_MOTION);
+    var sel_after: str = ms.screen.selected_text();
+    bad = bad + expect_true(
+        "send_mouse release ends drag so later motion preserves finished selection",
+        not ms.sel_dragging and ms.screen.sel_end_col == 4 and sel_after == "hello"
+    );
+
+    // 3. Live PTY spawn: OSC emission, stdout capture, and exit code preservation across close.
+    var[mut] p1_opts: session::TermOptions = session::default_options();
+    p1_opts.shell = "/bin/sh";
+    p1_opts.args = { "-c", "printf '\\033]2;pty-title\\007\\033]7;file://host/tmp\\007\\007hello-pty\\n'; exit 0" };
+    var[mut] p1: session::Session = session::spawn(p1_opts);
+    var p1_fd_ok: bol = p1.pty_fd() >= 0 and p1.is_alive();
+    var[mut] p1_title: bol = false;
+    var[mut] p1_cwd: bol = false;
+    var[mut] p1_bell: bol = false;
+    var[mut] p1_exit_ok: bol = false;
+    var[mut] ticks: int = 0;
+    loop (ticks < 40) {
+        var _n: int = p1.poll_wait(100);
+        var pe: vec[session::HostEvent] = p1.drain_events();
+        var[mut] j: int = 0;
+        loop (j < .len(pe)) {
+            if (pe[j].kind == session::EVENT_TITLE and pe[j].payload == "pty-title") { p1_title = true; } else {};
+            if (pe[j].kind == session::EVENT_CWD and pe[j].payload == "/tmp") { p1_cwd = true; } else {};
+            if (pe[j].kind == session::EVENT_BELL) { p1_bell = true; } else {};
+            if (pe[j].kind == session::EVENT_CHILD_EXIT and pe[j].code == 0) { p1_exit_ok = true; } else {};
+            j = j + 1;
+        };
+        if (not p1.is_alive() and p1_exit_ok) { break; } else {};
+        ticks = ticks + 1;
+    };
+    var p1_has_text: bol = sess_screen_contains([bor]p1, "hello-pty");
+    p1.close();
+    bad = bad + expect_true(
+        "live PTY spawn captures stdout, title/cwd/bell events, and preserves exit_code after close",
+        p1_fd_ok and p1_has_text and p1_title and p1_cwd and p1_bell and p1_exit_ok
+        and not p1.is_alive() and p1.exit_code == 0
+    );
+
+    // 4. Interactive PTY: send_key (X11 ASCII keysyms g/i/a), send_evdev_key, send_paste, resize, and proc_snapshot.
+    var[mut] p2_opts: session::TermOptions = session::default_options();
+    p2_opts.shell = "/bin/sh";
+    p2_opts.args = { "-c", "printf 'READY\\n'; IFS= read -r line; printf 'ECHO:%s\\n' \"$line\"" };
+    var[mut] p2: session::Session = session::spawn(p2_opts);
+    var[mut] ready_seen: bol = false;
+    var[mut] t2: int = 0;
+    loop (t2 < 30 and not ready_seen) {
+        var _r: int = p2.poll_wait(100);
+        if (sess_screen_contains([bor]p2, "READY")) { ready_seen = true; } else {};
+        t2 = t2 + 1;
+    };
+    var p2_pid: int = p2.child_pid;
+    var snap: proc::ProcSnapshot = p2.proc_snapshot();
+    p2.resize(96, 26, 8, 16);
+    var _kg: int = p2.send_key(103, 0, "g", true);
+    var _ki: int = p2.send_key(105, 0, "", true);
+    var _ka: int = p2.send_key(97, 0, "a", true);
+    var _kp: int = p2.send_paste("BC");
+    var _kr: int = p2.send_evdev_key(input::KEY_ENTER, 0, 0, true);
+    var[mut] echo_seen: bol = false;
+    var[mut] t3: int = 0;
+    loop (t3 < 30 and (not echo_seen or p2.is_alive())) {
+        var _r2: int = p2.poll_wait(100);
+        if (sess_screen_contains([bor]p2, "ECHO:giaBC")) { echo_seen = true; } else {};
+        t3 = t3 + 1;
+    };
+    p2.close();
+    bad = bad + expect_true(
+        "interactive PTY send_key sends ASCII g/i/a literally, plus send_evdev_key, send_paste, resize, and proc_snapshot",
+        ready_seen and echo_seen and p2_pid > 0 and snap.shell_pid == p2_pid
+    );
+
+    // 5. Wire-level live PTY verification for Kitty Ctrl+Shift+A, Ctrl+C w/ control text, repeat, focus, OSC 52 reply, UTF-8, shifted keysym.
+    var[mut] w_opts: session::TermOptions = session::default_options();
+    w_opts.cols = 140;
+    w_opts.rows = 8;
+    w_opts.shell = "/bin/sh";
+    w_opts.args = { "-c", "stty raw -echo; printf 'WIRE_RDY\\n'; head -c 55 | od -An -tx1 | tr -d ' \\n'; printf '\\n'" };
+    var[mut] wp: session::Session = session::spawn(w_opts);
+    var[mut] w_rdy: bol = false;
+    var[mut] wt: int = 0;
+    loop (wt < 30 and not w_rdy) {
+        var _wr: int = wp.poll_wait(100);
+        if (sess_screen_contains([bor]wp, "WIRE_RDY")) { w_rdy = true; } else {};
+        wt = wt + 1;
+    };
+    wp.screen.kitty_kbd_flags = input::KITTY_DISAMBIGUATE + input::KITTY_REPORT_ALT_KEYS;
+    var _w1: int = wp.send_key(65, session::MOD_CTRL + session::MOD_SHIFT, "", true);
+    var _w2: int = wp.send_key(99, session::MOD_CTRL, .byte_to_str(3), true);
+    wp.screen.kitty_kbd_flags = input::KITTY_DISAMBIGUATE + input::KITTY_REPORT_EVENTS + input::KITTY_REPORT_ALL_KEYS;
+    var _w3: int = wp.send_key_ex(97, 0, "a", session::KEY_EV_REPEAT);
+    wp.screen.kitty_kbd_flags = 0;
+    wp.screen.focus_reporting = true;
+    var _w4: int = wp.send_focus(true);
+    var _w5: int = wp.send_focus(false);
+    var _w6: int = wp.reply_clipboard("c", "hello", true);
+    var _w7: int = wp.send_key(0, 0, "你好", true);
+    var _w8: int = wp.send_key(97, session::MOD_SHIFT, "", true);
+    var[mut] wt2: int = 0;
+    loop (wt2 < 40 and wp.is_alive()) {
+        var _wr2: int = wp.poll_wait(100);
+        wt2 = wt2 + 1;
+    };
+    var wire_dump: str = wp.screen.dump_scrollback_ansi(false, false);
+    wp.close();
+    var expected_hex: str =
+    "1b5b39373a36353b3675"
+    + "1b5b39393b3575"
+    + "1b5b39373b313a3275"
+    + "1b5b491b5b4f"
+    + "1b5d35323b633b614756736247383d07"
+    + "e4bda0e5a5bd41";
+    bad = bad + expect_true(
+        "live PTY wire bytes match Kitty Ctrl+Shift+A, Ctrl+C, repeat, focus I/O, OSC 52 reply, UTF-8, and shifted keysym",
+        w_rdy and std::strn::contains(wire_dump, expected_hex)
+    );
+
+    // 6. Graceful close and instant close_now terminate long-running children cleanly.
+    var[mut] p3_opts: session::TermOptions = session::default_options();
+    p3_opts.shell = "/bin/sh";
+    p3_opts.args = { "-c", "sleep 30" };
+    var[mut] p3: session::Session = session::spawn(p3_opts);
+    var p3_started: bol = p3.is_alive() and p3.pty_fd() >= 0;
+    p3.close();
+    var[mut] p4: session::Session = session::spawn(p3_opts);
+    var p4_started: bol = p4.is_alive() and p4.pty_fd() >= 0;
+    p4.close_now();
+    bad = bad + expect_true(
+        "session close and close_now terminate active children and invalidate PTY fds",
+        p3_started and not p3.is_alive() and p3.pty_fd() < 0
+        and p4_started and not p4.is_alive() and p4.pty_fd() < 0
+    );
+
+    return bad;
+};

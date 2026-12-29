@@ -1,0 +1,21 @@
+// Top-level libterm library facade re-exporting VT/OSC engine, PTY session manager, input, and GPU/CPU renderer.
+
+use std: pkg = {"std"};
+use[exp] app: loc = {"app"};
+use[exp] vt: loc = {"vt"};
+use[exp] osc: loc = {"osc"};
+use[exp] kitty: loc = {"kitty"};
+use[exp] input: loc = {"input"};
+use[exp] proc: loc = {"proc"};
+use[exp] session: loc = {"session"};
+use[exp] font: loc = {"font"};
+use[exp] sprites: loc = {"sprites"};
+use[exp] slug: loc = {"slug"};
+use[exp] colrv1: loc = {"colrv1"};
+use[exp] media: loc = {"media"};
+use[exp] dynlib: loc = {"dynlib"};
+use[exp] pfont: loc = {"pfont"};
+use[exp] gpu: loc = {"gpu"};
+use[exp] render: loc = {"render"};
+
+con[exp] VERSION: str = "0.1.0";
