@@ -153,6 +153,7 @@ pro (Screen[mut, bor])write_stretch_row_live(vis_row: int, items[bor]: vec[Stret
         c = c + 1;
     };
     self.wrapped[pr] = 0;
+    self.bump_live_used(pr, cols);
     self.dirty[vis_row] = 1;
     return;
 };
@@ -323,6 +324,7 @@ pro (Screen[mut, bor])stretch_relayout_visible(): non = {
                     self.sb_cells[off + c] = grid_cell_pack(expanded[c]);
                     c = c + 1;
                 };
+                if (phys < .len(self.sb_cold.sb_used)) { self.sb_cold.sb_used[phys] = cols; } else {};
             } else {};
         };
         i = i + 1;

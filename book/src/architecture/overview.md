@@ -1,13 +1,13 @@
 # 3-Tier Architecture & Module Graph
 
-`libterm` separates terminal state emulation, OS PTY lifecycle management, and GPU/CPU rendering into three strict architectural tiers rooted at `src/lib.fol` (`VERSION = "0.2.0"`). Every module is compiled under FOL's `memo` memory model with zero window-system coupling.
+`libterm` separates terminal state emulation, OS PTY lifecycle management, and GPU/CPU rendering into three strict architectural tiers rooted at `src/lib.fol` (`VERSION = "0.2.1"`). Every module is compiled under FOL's `memo` memory model with zero window-system coupling.
 
 ## 3-Tier Dependency DAG
 
 ```text
                            ┌──────────────────────────────────────────────┐
                            │                 src/lib.fol                  │
-                           │    Top-level facade & VERSION ("0.2.0")      │
+                           │    Top-level facade & VERSION ("0.2.1")      │
                            └──────────────────────┬───────────────────────┘
                                                   │
         ┌─────────────────────────────────────────┴─────────────────────────────────────────┐

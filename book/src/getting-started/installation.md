@@ -18,7 +18,7 @@ build.add_dep({
     alias = "libterm",
     source = "git",
     target = "git+https://github.com/fol-libs/libterm.git",
-    version = "tag:v0.2.0",
+    version = "tag:v0.2.1",
 });
 ```
 
@@ -98,7 +98,7 @@ Entering the shell automatically exports:
 | `oslo make fmt` | — | Format `build.fol`, `binds.fol`, `src/**/*.fol`, and `test/**/*.fol` |
 | `oslo make fmt-check` | — | Fail if any `.fol` source file is unformatted |
 | `oslo make clean` | — | Remove `.fol` build artifacts |
-| `oslo make version` | — | Print resolved checkout version (`libterm v0.2.0`) |
+| `oslo make version` | — | Print resolved checkout version (`libterm v0.2.1`) |
 | `oslo make changelog` | — | Regenerate `CHANGELOG.md` via `git-cliff` |
 | `oslo make release --type <kind>` | — | Cut a release (`patch`, `minor`, `major`, or `M.m.p`) via `git-rel` |
 

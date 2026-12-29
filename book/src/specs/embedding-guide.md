@@ -22,7 +22,7 @@ pro build(graph[mut, bor]: build::Graph): non = {
     var libterm_dep = graph.add_git_dep(
         "libterm",
         "https://github.com/fol-libs/libterm.git",
-        "tag:v0.2.0",
+        "tag:v0.2.1",
     );
     var app = graph.add_exe("surf", "src/main.fol");
     app.add_dep("libterm", libterm_dep);

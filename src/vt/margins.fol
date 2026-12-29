@@ -205,6 +205,7 @@ pro (Screen[mut, bor])decaln(): non = {
     };
     self.cells = next;
     self.live_head = 0;
+    self.mark_all_live_used();
     self.cur_col = 0;
     self.cur_row = 0;
     self.wrap_next = false;

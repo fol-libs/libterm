@@ -4,7 +4,7 @@ pro[] build(): non = {
     var build = .build();
     build.meta({
         name = "libterm",
-        version = "0.2.0",
+        version = "0.2.1",
         kind = "lib",
         description = "Embeddable terminal emulator library: VT/OSC engine, PTY session manager, and GPU/CPU renderer",
         license = "MIT",

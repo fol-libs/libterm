@@ -324,5 +324,32 @@ pro[exp] run_vt_tests(): int = {
         and clip_bad.op == 0
     );
 
+    // 16. Regression: OSC 44102 stretch, OSC 66 sized text, and DECALN update live_used so scroll-wrap clears recycled rows.
+    var[mut] st_scr: vt::Screen = vt::new_screen(40, 4, 0xD8DEE9, 0x0E1015);
+    var st_seq: vec[int] = sbytes(
+        esc + "[K" + esc + "[C" + esc + "[J\r"
+        + esc + "]44102;begin" + st + "---[ cmd ]" + esc + "]44102;fill;-" + st + "[00:00]" + esc + "]44102;end" + st
+        + "\r\nL1\r\nL2\r\nL3\r\nSHORT"
+    );
+    st_scr.feed([bor]st_seq);
+    var st_tail_clean: bol = st_scr.cell_at(10, 3).cp == 32 and st_scr.cell_at(35, 3).cp == 32;
+    var st_sb_kept: bol = st_scr.sb_rows >= 1 and st_scr.sb_cell_at(0, 0).cp == 45 and st_scr.sb_cell_at(0, 39).cp == 93;
+
+    var[mut] sz_scr: vt::Screen = vt::new_screen(30, 4, 0xD8DEE9, 0x0E1015);
+    var sz_seq: vec[int] = sbytes(
+        esc + "]66;s=2;BIG" + st + "\r\n\r\nL2\r\nL3\r\nL4\r\nX"
+    );
+    sz_scr.feed([bor]sz_seq);
+    var sz_tail_clean: bol = sz_scr.cell_at(1, 3).cp == 32 and sz_scr.cell_at(4, 3).cp == 32;
+
+    var[mut] da_scr: vt::Screen = vt::new_screen(20, 3, 0xD8DEE9, 0x0E1015);
+    var da_seq: vec[int] = sbytes(esc + "#8" + esc + "[3;1H\r\nA");
+    da_scr.feed([bor]da_seq);
+    var da_tail_clean: bol = da_scr.cell_at(0, 2).cp == 65 and da_scr.cell_at(5, 2).cp == 32;
+    bad = bad + expect_true(
+        "OSC 44102 stretch, OSC 66 sized text, and DECALN bump live_used so scroll-wrap clears recycled rows and preserves scrollback",
+        st_tail_clean and st_sb_kept and sz_tail_clean and da_tail_clean
+    );
+
     return bad;
 };

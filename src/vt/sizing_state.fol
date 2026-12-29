@@ -329,6 +329,7 @@ pro (Screen[mut, bor])apply_osc66_one(
             );
             dc = dc + 1;
         };
+        self.bump_live_used(self.phys_row(r), start_col + span_cols);
         self.dirty[r] = 1;
         dr = dr + 1;
     };
