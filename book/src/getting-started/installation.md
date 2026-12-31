@@ -18,7 +18,7 @@ build.add_dep({
     alias = "libterm",
     source = "git",
     target = "git+https://github.com/fol-libs/libterm.git",
-    version = "tag:v0.2.1",
+    version = "tag:v0.3.0",
 });
 ```
 
@@ -32,7 +32,7 @@ use libterm: pkg = {"libterm"};
 
 ## Pure-FOL `fol-libs` Dependencies (6 Packages)
 
-`build.fol` pulls six `fol-libs` packages (all pinned at `tag:v0.1.0`):
+`build.fol` pulls six `fol-libs` packages, each pinned by its tag:
 
 | Package | Used By | Native C Deps | Role in `libterm` |
 | --- | --- | --- | --- |
@@ -45,7 +45,7 @@ use libterm: pkg = {"libterm"};
 
 ## Native C Dependencies (9 Unique Dynamic Libraries)
 
-Tier 1 (`vt`, `osc`, `kitty`, `input`, `app`, `proc`, `font`, `sprites`, `slug`, `colrv1`, `media`) and Tier 2 (`session`) have **zero C dependencies** (excluding `libbuzz/sprites` pure-FOL routines). Tier 3 (`pfont`, `gpu`, `render`, `dynlib`) binds **9 unique dynamic C libraries** discovered via `pkg-config`: **7 direct `lt_*` imports** in `binds.fol` plus **3 transitive imports** from `libbuzz` (`tag:v0.1.0`), with `freetype2` deduplicated across `lt_ft2` and `ft`.
+Tier 1 (`vt`, `osc`, `kitty`, `input`, `app`, `proc`, `font`, `sprites`, `slug`, `colrv1`, `media`) and Tier 2 (`session`) have **zero C dependencies** (excluding `libbuzz/sprites` pure-FOL routines). Tier 3 (`pfont`, `gpu`, `render`, `dynlib`) binds **9 unique dynamic C libraries** discovered via `pkg-config`: **7 direct `lt_*` imports** in `binds.fol` plus **3 transitive imports** from `libbuzz` (`tag:v0.2.0`), with `freetype2` deduplicated across `lt_ft2` and `ft`.
 
 | # | `pkg-config` Name | C-Import Alias | Declared In | Headers Imported | Role in `libterm` |
 | --- | --- | --- | --- | --- | --- |
@@ -98,7 +98,7 @@ Entering the shell automatically exports:
 | `oslo make fmt` | — | Format `build.fol`, `binds.fol`, `src/**/*.fol`, and `test/**/*.fol` |
 | `oslo make fmt-check` | — | Fail if any `.fol` source file is unformatted |
 | `oslo make clean` | — | Remove `.fol` build artifacts |
-| `oslo make version` | — | Print resolved checkout version (`libterm v0.2.1`) |
+| `oslo make version` | — | Print resolved checkout version (`libterm v0.3.0`) |
 | `oslo make changelog` | — | Regenerate `CHANGELOG.md` via `git-cliff` |
 | `oslo make release --type <kind>` | — | Cut a release (`patch`, `minor`, `major`, or `M.m.p`) via `git-rel` |
 

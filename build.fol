@@ -4,7 +4,7 @@ pro[] build(): non = {
     var build = .build();
     build.meta({
         name = "libterm",
-        version = "0.2.1",
+        version = "0.3.0",
         kind = "lib",
         description = "Embeddable terminal emulator library: VT/OSC engine, PTY session manager, and GPU/CPU renderer",
         license = "MIT",
@@ -14,7 +14,7 @@ pro[] build(): non = {
         alias = "libbuzz",
         source = "git",
         target = "git+https://github.com/fol-libs/libbuzz.git",
-        version = "tag:v0.1.0",
+        version = "tag:v0.2.0",
     });
     build.add_dep({
         alias = "libunic",
@@ -32,7 +32,7 @@ pro[] build(): non = {
         alias = "libregx",
         source = "git",
         target = "git+https://github.com/fol-libs/libregx.git",
-        version = "tag:v0.1.0",
+        version = "tag:v0.2.0",
     });
     build.add_dep({
         alias = "libcode",
@@ -44,7 +44,7 @@ pro[] build(): non = {
         alias = "libhash",
         source = "git",
         target = "git+https://github.com/fol-libs/libhash.git",
-        version = "tag:v0.1.0",
+        version = "tag:v0.2.0",
     });
     var graph = build.graph();
     var target = graph.standard_target();
