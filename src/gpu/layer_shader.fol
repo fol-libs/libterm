@@ -174,7 +174,7 @@ pro compile_layer_shader_entry(key: str, src: str, path: str, clock: int): Layer
     if (.len(raw) == 0 and .len(path) > 0) {
         raw = resolve_builtin_shader_src(path);
         if (.len(raw) == 0 and .file_exists(path)) {
-            raw = std::fs::read_file(path);
+            raw = std::fs::read_file(path) || "";
         } else {};
     } else {};
     if (.len(raw) == 0 or .len(raw) > MAX_SHADER_FILE_BYTES) {

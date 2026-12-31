@@ -211,7 +211,7 @@ pro[exp] draw_screen_mmap(
 ```
 
 - Writes premultiplied `ARGB8888` (`0xAARRGGBB`) directly into `fb_addr`.
-- Clears the full `stride * fb_h` pitch via `std::unix::mmap_fill_u32` (never assuming `stride == fb_w * 4`), preventing garbage pixels on aligned KMS dumb buffers.
+- Clears the full `stride * fb_h` pitch via `.mmap_fill_u32` (never assuming `stride == fb_w * 4`), preventing garbage pixels on aligned KMS dumb buffers.
 - Supports `DECDWL`/`DECDHL` double-width/double-height rows, LCD subpixel blending, Kitty image tiers, layers, IME preedit overlays, progress bars, and banners.
 
 ### Media Store & Image Decoding (`media`, `render`)

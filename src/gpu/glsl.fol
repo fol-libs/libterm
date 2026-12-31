@@ -1119,7 +1119,7 @@ pro compile_shadertoy_file(path: str): CustomShader = {
             std::io::write_err("term: unable to read shader file: " + path + "\n");
             return empty;
         } else {};
-        raw = std::fs::read_file(path);
+        raw = std::fs::read_file(path) || "";
     } else {};
     if (.len(raw) == 0 or .len(raw) > MAX_SHADER_FILE_BYTES) {
         std::io::write_err("term: unable to read shader file: " + path + "\n");

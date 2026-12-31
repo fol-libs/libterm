@@ -636,7 +636,7 @@ pro (Screen[mut, bor])apply_osc44500(body: str): non = {
         if (s.kind == osc::MENU_KIND_FILE or s.kind == osc::MENU_KIND_DIR) {
             if (.len(s.cwd) == 0) { s.cwd = std::os::env("PWD"); } else {};
             if (.len(s.cwd) == 0) { s.cwd = "."; } else {};
-            var rdir: str = std::fs::resolve(s.cwd);
+            var rdir: str = std::fs::resolve(s.cwd) || "";
             if (.len(rdir) > 0) { s.cwd = rdir; } else {};
             if (.len(s.title) == 0) { s.title = s.cwd; } else {};
             s.items = menu_load_dir_items(s.cwd, s.kind == osc::MENU_KIND_DIR, s.show_hidden);

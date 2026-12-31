@@ -47,7 +47,7 @@ A host compositor or event loop integrates `Session` without spawning background
 | `flush_write` | `(Session[mut, bor])flush_write(): int` | Writes queued chunks (up to `32` iterations of `64 KiB` per call) until `EAGAIN`/`EWOULDBLOCK` or empty; compacts `out_buf` once `out_off > 4096` |
 | `poll_read` | `(Session[mut, bor])poll_read(): int` | Flushes pending writes, reads up to `MAX_POLL_CHUNKS` (`16`) chunks of `64 KiB` (`POLL_CHUNK_BYTES`) into `screen.feed_u8`, flushes VT query replies back to the PTY, collects `HostEvent`s, sets `dirty = true`, and checks `poll_child_exit()`; returns bytes read (`>= 0`) or `-1` on EOF/exit with 0 bytes |
 | `poll_wait` | `(Session[mut, bor])poll_wait(timeout_ms: int): int` | Calls `std::unix::poll` on `pty_fd()` with `POLL_IN` (plus `POLL_OUT` if `has_pending_write()`) for up to `timeout_ms`, then calls `poll_read()` |
-| `poll_child_exit` | `(Session[mut, bor])poll_child_exit(): bol` | Checks `std::os::child_running(child_pid)`; if exited, drains up to `64` trailing PTY chunks, collects events, reaps via `await_child`, marks `alive = false`, and enqueues `EVENT_CHILD_EXIT` |
+| `poll_child_exit` | `(Session[mut, bor])poll_child_exit(): bol` | Checks whether the child `child_pid` still runs; if exited, drains up to `64` trailing PTY chunks, collects events, reaps it, marks `alive = false`, and enqueues `EVENT_CHILD_EXIT` |
 | `feed_bytes` / `feed_str` | `(Session[mut, bor])feed_bytes(data[bor]: vec[u8])` / `feed_str(text: str)` | Feeds raw bytes directly into `screen`, flushes any replies (if PTY open), collects `HostEvent`s, and marks `dirty = true` |
 
 ## Input Forwarding & Host Mapping Helpers
@@ -107,7 +107,7 @@ Constants exported by `session`:
 - `sess.resize_px(px_w, px_h, cell_w, cell_h)` — computes `cols`/`rows` after subtracting `2 * cfg.padding` and delegates to `resize(...)`.
 - `sess.is_dirty(): bol`, `sess.clear_dirty()`, `sess.mark_dirty()` — coarse session-level repaint flag (distinct from `screen.clear_dirty()`).
 - `sess.proc_snapshot(): proc::ProcSnapshot` — delegates to `proc::snapshot(master_fd, child_pid, screen.cwd)`.
-- `sess.close()` — graceful teardown: sends `SIGHUP` to `child_pid`, polls up to `150 ms` (`10 x 15 ms`), escalates to `SIGKILL` (`9`) if still running, reaps via `await_child`, closes `master_fd`, and clears `out_buf`.
+- `sess.close()` — graceful teardown: sends `SIGHUP` to `child_pid`, polls up to `150 ms` (`10 x 15 ms`), escalates to `SIGKILL` (`9`) if still running, reaps it, closes `master_fd`, and clears `out_buf`.
 - `sess.close_now()` — immediate teardown: sends `SIGHUP` + `SIGKILL`, reaps, closes `master_fd`, and clears `out_buf` with zero sleep.
 
 ## Structured Host Events (`HostEvent` & `EVENT_*`)

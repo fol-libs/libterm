@@ -313,7 +313,7 @@ pro[exp] resolve_bg_image_glob(spec: str, cycle_idx: int): str = {
     var[mut] scan_dir: str = dir;
     if (.len(scan_dir) == 0) { scan_dir = "."; } else {};
     if (not .is_dir(scan_dir)) { return ""; } else {};
-    var ents: vec[str] = std::strn::lines(std::fs::dir_list(scan_dir));
+    var ents: vec[str] = std::strn::lines(std::fs::dir_list(scan_dir) || "");
     var[mut] matched: vec[str] = {};
     var[mut] i: int = 0;
     loop (i < .len(ents)) {

@@ -28,12 +28,9 @@ fun io_zero_u8(count: int): vec[u8] = {
 
 pro io_zero_u8_fast(count: int): vec[u8] = {
     if (count >= 65536) {
-        var zfd: int = std::fs::open_read("/dev/zero");
-        if (zfd >= 0) {
-            var zbuf: vec[u8] = std::unix::read(zfd, count);
-            var _zc: int = std::fs::close(zfd);
-            if (.len(zbuf) == count) { return [mov]zbuf; } else {};
-        } else {};
+        var zfd: std::fs::File = std::fs::open_read("/dev/zero") || return io_zero_u8(count);
+        var zbuf: vec[u8] = std::fs::read_chunk([bor]zfd, count) || return io_zero_u8(count);
+        if (.len(zbuf) == count) { return [mov]zbuf; } else {};
     } else {};
     return io_zero_u8(count);
 };
@@ -95,8 +92,7 @@ pro[exp] encode_rgba_png(rgba[bor]: vec[u8], w: int, h: int, flip_y: bol): vec[u
 pro write_file_bytes_all(path: str, data[bor]: vec[u8]): bol = {
     var n: int = .len(data);
     if (.len(path) == 0 or n == 0) { return false; } else {};
-    var fh: int = std::fs::open_write(path);
-    if (fh < 0) { return false; } else {};
+    var fh: std::fs::File = std::fs::open_write(path) || return false;
     var[mut] off: int = 0;
     var[mut] ok: bol = true;
     loop (off < n) {
@@ -104,11 +100,10 @@ pro write_file_bytes_all(path: str, data[bor]: vec[u8]): bol = {
         var[mut] chunk: vec[u8] = {};
         var[mut] i: int = 0;
         loop (i < chunk_n) { chunk.push(data[off + i]); i = i + 1; };
-        var wn: int = std::fs::write_chunk(fh, chunk);
+        var wn: int = std::fs::write_chunk([bor]fh, [bor]chunk) || (0 - 1);
         if (wn <= 0) { ok = false; break; } else {};
         off = off + wn;
     };
-    var _cl: int = std::fs::close(fh);
     return ok;
 };
 
@@ -148,7 +143,7 @@ pro[exp] read_mmap_argb_rgba(map: int, stride: int, w: int, h: int): vec[u8] = {
     var[mut] y: int = 0;
     loop (y < h) {
         var row_off: int = y * stride * 4;
-        var row_bs: vec[u8] = std::unix::mmap_read_bytes(map, row_off, w * 4);
+        var row_bs: vec[u8] = .mmap_read_bytes(map, row_off, w * 4);
         if (.len(row_bs) < w * 4) { return {}; } else {};
         var[mut] x: int = 0;
         loop (x < w) {

@@ -498,7 +498,7 @@ pro is_allowed_temp_path(p: str): bol = {
     } else {};
     var td: str = std::os::env("TMPDIR");
     if (.len(td) > 0) {
-        var rtd: str = std::fs::resolve(td);
+        var rtd: str = std::fs::resolve(td) || "";
         var[mut] eff_td: str = td;
         if (.len(rtd) > 0) { eff_td = rtd; } else {};
         if (std::strn::ends_with(eff_td, "/")) {
@@ -521,7 +521,7 @@ pro is_symlink_leaf(orig_path: str, resolved_path: str): bol = {
     if (last_sl < 0) { return false; } else {};
     var dir_part: str = std::strn::sub(orig_path, 0, .max(1, last_sl));
     var base_part: str = std::strn::sub(orig_path, last_sl + 1, .len(orig_path) - last_sl - 1);
-    var rdir: str = std::fs::resolve(dir_part);
+    var rdir: str = std::fs::resolve(dir_part) || "";
     if (.len(rdir) == 0) { return true; } else {};
     var[mut] expected: str = rdir + "/" + base_part;
     if (std::strn::ends_with(rdir, "/")) { expected = rdir + base_part; } else {};
@@ -555,7 +555,7 @@ pro (KittyState[mut, bor])read_transport(cmd: KittyCmd, raw_payload: vec[u8]): T
         if (not .file_exists(path)) {
             return { ok = false, err = "ENOENT:file not found", bytes = {} };
         } else {};
-        var resolved: str = std::fs::resolve(path);
+        var resolved: str = std::fs::resolve(path) || "";
         var[mut] check_p: str = path;
         if (.len(resolved) > 0) { check_p = resolved; } else {};
         if (is_disallowed_special_path(check_p)) {
@@ -569,11 +569,7 @@ pro (KittyState[mut, bor])read_transport(cmd: KittyCmd, raw_payload: vec[u8]): T
                 return { ok = false, err = "EBADF:temp path outside temp directory", bytes = {} };
             } else {};
         } else {};
-        var sraw: vec[int] = std::fs::stat(check_p);
-        if (.len(sraw) == 0) {
-            return { ok = false, err = "EBADF:stat failed", bytes = {} };
-        } else {};
-        var st: std::fs::Stat = std::fs::stat_from_vec(sraw);
+        var st: std::fs::Stat = std::fs::stat(check_p) || return { ok = false, err = "EBADF:stat failed", bytes = {} };
         if (std::fs::is_dir_mode(st.mode)) {
             return { ok = false, err = "EBADF:path is a directory", bytes = {} };
         } else {};
@@ -609,7 +605,7 @@ pro (KittyState[mut, bor])read_transport(cmd: KittyCmd, raw_payload: vec[u8]): T
             } else {};
             sp_i = sp_i + 1;
         };
-        var shm_fd: int = std::unix::shm_open(path, 0, 0);
+        var shm_fd: int = std::unix::shm_open(path, 0, 0) || (0 - 1);
         if (shm_fd < 0) { return { ok = false, err = "ENOENT:shm_open failed", bytes = {} }; } else {};
         var off: int = .max(0, cmd.offset);
         var[mut] max_read: int = KITTY_MAX_BYTES;
@@ -627,34 +623,34 @@ pro (KittyState[mut, bor])read_transport(cmd: KittyCmd, raw_payload: vec[u8]): T
             first_want = off + exp_raw;
         } else {};
         first_want = .min(max_read + 1, .max(65536, first_want));
-        var first: vec[u8] = std::unix::read(shm_fd, first_want);
+        var first: vec[u8] = std::unix::read(shm_fd, first_want) || ({});
         var fn_len: int = .len(first);
         if (fn_len == 0) {
-            var fc0: int = std::unix::close(shm_fd);
-            var ul0: int = std::unix::shm_unlink(path);
+            std::unix::close(shm_fd) || {};
+            std::unix::shm_unlink(path) || {};
             return { ok = true, err = "", bytes = {} };
         } else {};
         if (fn_len > KITTY_MAX_BYTES) {
-            var fc_ov: int = std::unix::close(shm_fd);
-            var ul_ov: int = std::unix::shm_unlink(path);
+            std::unix::close(shm_fd) || {};
+            std::unix::shm_unlink(path) || {};
             return { ok = false, err = "ENOMEM:shm exceeds quota", bytes = {} };
         } else {};
         var done_one_shot: bol = (fn_len < first_want) or (exp_raw > 0 and fn_len >= off + exp_raw) or (cmd.size_limit > 0 and fn_len >= off + cmd.size_limit);
         if (done_one_shot) {
-            var fc1: int = std::unix::close(shm_fd);
-            var ul1: int = std::unix::shm_unlink(path);
+            std::unix::close(shm_fd) || {};
+            std::unix::shm_unlink(path) || {};
             return { ok = true, err = "", bytes = slice_bytes([mov]first, off, cmd.size_limit) };
         } else {};
         var[mut] all_shm: vec[u8] = [mov]first;
         var[mut] total_r: int = fn_len;
         loop (total_r <= max_read) {
             var want: int = .min(1048576, (max_read + 1) - total_r);
-            var chunk: vec[u8] = std::unix::read(shm_fd, want);
+            var chunk: vec[u8] = std::unix::read(shm_fd, want) || { break; };
             var cn: int = .len(chunk);
             if (cn <= 0) { break; } else {};
             if (total_r + cn > KITTY_MAX_BYTES) {
-                var fc_ov2: int = std::unix::close(shm_fd);
-                var ul_ov2: int = std::unix::shm_unlink(path);
+                std::unix::close(shm_fd) || {};
+                std::unix::shm_unlink(path) || {};
                 return { ok = false, err = "ENOMEM:shm exceeds quota", bytes = {} };
             } else {};
             var[mut] ci: int = 0;
@@ -665,8 +661,8 @@ pro (KittyState[mut, bor])read_transport(cmd: KittyCmd, raw_payload: vec[u8]): T
             total_r = total_r + cn;
             if (cn < want) { break; } else {};
         };
-        var fc: int = std::unix::close(shm_fd);
-        var ul: int = std::unix::shm_unlink(path);
+        std::unix::close(shm_fd) || {};
+        std::unix::shm_unlink(path) || {};
         return { ok = true, err = "", bytes = slice_bytes([mov]all_shm, off, cmd.size_limit) };
     } else {};
     return { ok = false, err = "EINVAL:unsupported transmission medium", bytes = {} };

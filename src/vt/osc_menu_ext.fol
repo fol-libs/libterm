@@ -224,7 +224,7 @@ pro menu_load_dir_items(dir_in: str, dirs_only: bol, show_hidden: bol): vec[OscM
     var[mut] dir: str = dir_in;
     if (.len(dir) == 0) { dir = std::os::env("PWD"); } else {};
     if (.len(dir) == 0) { dir = "."; } else {};
-    var resolved: str = std::fs::resolve(dir);
+    var resolved: str = std::fs::resolve(dir) || "";
     if (.len(resolved) > 0) { dir = resolved; } else {};
 
     var[mut] out: vec[OscMenuItem] = {};
@@ -240,7 +240,8 @@ pro menu_load_dir_items(dir_in: str, dirs_only: bol, show_hidden: bol): vec[OscM
         });
     } else {};
 
-    var raw_list: str = std::fs::dir_list(dir);
+    var raw_list: str = std::fs::dir_list(dir) || "";
+    var no_stat: vec[int] = {};
     var entries: vec[str] = menu_sort_strs([bor]std::strn::lines(raw_list));
     var[mut] dir_items: vec[OscMenuItem] = {};
     var[mut] file_items: vec[OscMenuItem] = {};
@@ -250,14 +251,9 @@ pro menu_load_dir_items(dir_in: str, dirs_only: bol, show_hidden: bol): vec[OscM
         if (.len(nm) > 0 and nm != "." and nm != "..") {
             if (show_hidden or not std::strn::starts_with(nm, ".")) {
                 var full: str = std::path::join(dir, nm);
-                var sraw: vec[int] = std::fs::stat(full);
-                var[mut] is_d: bol = false;
-                var[mut] sz: int = 0;
-                if (.len(sraw) > 0) {
-                    var st: std::fs::Stat = std::fs::stat_from_vec(sraw);
-                    is_d = std::fs::is_dir_mode(st.mode);
-                    sz = st.size;
-                } else {};
+                var st: std::fs::Stat = std::fs::stat(full) || std::fs::stat_from_vec([bor]no_stat);
+                var is_d: bol = std::fs::is_dir_mode(st.mode);
+                var sz: int = st.size;
                 if (is_d) {
                     dir_items.push({
                         val = full, label = nm + "/", desc = "directory", icon = "󰉋", key_hint = "", group = "dir",
@@ -295,11 +291,9 @@ pro menu_load_dir_items(dir_in: str, dirs_only: bol, show_hidden: bol): vec[OscM
 
 pro menu_read_file_preview(path: str): str = {
     if (.len(path) == 0 or menu_is_img_path(path)) { return ""; } else {};
-    var sraw: vec[int] = std::fs::stat(path);
-    if (.len(sraw) == 0) { return ""; } else {};
-    var st: std::fs::Stat = std::fs::stat_from_vec(sraw);
+    var st: std::fs::Stat = std::fs::stat(path) || return "";
     if (std::fs::is_dir_mode(st.mode)) {
-        var sub: str = std::fs::dir_list(path);
+        var sub: str = std::fs::dir_list(path) || "";
         var ls: vec[str] = menu_sort_strs([bor]std::strn::lines(sub));
         var[mut] out: str = "Directory contents:\n";
         var[mut] i: int = 0;
@@ -309,10 +303,8 @@ pro menu_read_file_preview(path: str): str = {
         };
         return out;
     } else {};
-    var fh: int = std::fs::open_read(path);
-    if (fh < 0) { return ""; } else {};
-    var chunk: vec[u8] = std::fs::read_chunk(fh, 4096);
-    var _cl: int = std::fs::close(fh);
+    var fh: std::fs::File = std::fs::open_read(path) || return "";
+    var chunk: vec[u8] = std::fs::read_chunk([bor]fh, 4096) || return "(empty file)";
     if (.len(chunk) == 0) { return "(empty file)"; } else {};
     // Reject binary files containing NUL bytes.
     var[mut] bi: int = 0;

@@ -550,7 +550,7 @@ fun[exp] dmabuf_fd(g[bor]: GpuRenderer, slot: int): int = {
 pro[exp] dmabuf_handle(g[bor]: GpuRenderer, slot: int): int = {
     var fd: int = dmabuf_fd(g, slot);
     if (fd < 0) { return 0 - 1; } else {};
-    return std::unix::adopt_fd(fd);
+    return std::unix::adopt_fd(fd) || (0 - 1);
 };
 
 fun[exp] dmabuf_stride(g[bor]: GpuRenderer, slot: int): int = {

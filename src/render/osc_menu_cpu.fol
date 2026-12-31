@@ -1068,12 +1068,12 @@ pro mmap_dim_scrim(map: int, stride: int, fb_w: int, fb_h: int, scrim_pct: int):
         var[mut] px: int = 0;
         loop (px < fb_w) {
             var off: int = (row + px) * 4;
-            var dp: int = std::unix::mmap_read_u32(map, off);
+            var dp: int = .mmap_read_u32(map, off);
             var da: int = .bit_and(.shr(dp, 24), 255);
             var dr: int = (.bit_and(.shr(dp, 16), 255) * inv) / 255;
             var dg: int = (.bit_and(.shr(dp, 8), 255) * inv) / 255;
             var db: int = (.bit_and(dp, 255) * inv) / 255;
-            var _w: int = std::unix::mmap_write_u32(map, off, .shl(da, 24) + .shl(dr, 16) + .shl(dg, 8) + db);
+            var _w: int = .mmap_write_u32(map, off, .shl(da, 24) + .shl(dr, 16) + .shl(dg, 8) + db);
             px = px + 1;
         };
         py = py + 1;
@@ -1102,9 +1102,9 @@ pro mmap_blit_rgba_over(map: int, stride: int, fb_w: int, fb_h: int, ox: int, oy
                         var sb: int = sc_u8_i(rgba[so + 2]);
                         var doff: int = (drow + tx) * 4;
                         if (a >= 255) {
-                            var _w0: int = std::unix::mmap_write_u32(map, doff, app::rgb_to_xrgb(.shl(sr, 16) + .shl(sg, 8) + sb));
+                            var _w0: int = .mmap_write_u32(map, doff, app::rgb_to_xrgb(.shl(sr, 16) + .shl(sg, 8) + sb));
                         } else {
-                            var dp: int = std::unix::mmap_read_u32(map, doff);
+                            var dp: int = .mmap_read_u32(map, doff);
                             var da: int = .bit_and(.shr(dp, 24), 255);
                             var dr: int = .bit_and(.shr(dp, 16), 255);
                             var dg: int = .bit_and(.shr(dp, 8), 255);
@@ -1114,7 +1114,7 @@ pro mmap_blit_rgba_over(map: int, stride: int, fb_w: int, fb_h: int, ox: int, oy
                             var gg: int = (sg * a + dg * inv + 127) / 255;
                             var bb: int = (sb * a + db * inv + 127) / 255;
                             var oa: int = a + ((da * inv + 127) / 255);
-                            var _w1: int = std::unix::mmap_write_u32(map, doff, .shl(oa, 24) + .shl(rr, 16) + .shl(gg, 8) + bb);
+                            var _w1: int = .mmap_write_u32(map, doff, .shl(oa, 24) + .shl(rr, 16) + .shl(gg, 8) + bb);
                         };
                     } else {};
                 } else {};
