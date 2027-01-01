@@ -9,7 +9,7 @@
   };
 
   inputs = {
-    fol.url = "github:fol-lang/fol/v0.10.0";
+    fol.url = "github:fol-lang/fol/v0.11.1";
     nixpkgs.follows = "fol/nixpkgs";
     flake-utils.url = "github:numtide/flake-utils";
   };

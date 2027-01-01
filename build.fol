@@ -2,6 +2,7 @@ use binds: loc = { "binds" };
 
 pro[] build(): non = {
     var build = .build();
+    build.require_fol({ minimum = "0.11.1" });
     build.meta({
         name = "libterm",
         version = "0.3.0",
