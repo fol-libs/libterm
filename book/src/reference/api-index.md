@@ -1,6 +1,6 @@
 # Complete API & Module Index
 
-`src/lib.fol` exports `VERSION: str = "0.3.0"` and re-exports all **16 top-level modules**. Four additional nested sub-modules live beneath `app/` and `input/`, plus native C-library binding helpers in `binds.fol`.
+`src/lib.fol` exports `VERSION: str = "0.3.1"` and re-exports all **16 top-level modules**. Four additional nested sub-modules live beneath `app/` and `input/`, plus native C-library binding helpers in `binds.fol`.
 
 ---
 

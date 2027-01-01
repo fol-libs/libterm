@@ -1,6 +1,6 @@
 # Introduction
 
-`libterm` (`v0.3.0`) is an embeddable terminal emulator library written in **FOL** targeting `x86_64-linux`. Following a Ghostty-inspired decoupled architecture, it splits terminal emulation into three composable tiers — a pure-FOL VT/OSC engine, a non-blocking PTY session manager, and a vendor-agnostic GPU/CPU renderer — with **zero window-system dependencies**.
+`libterm` (`v0.3.1`) is an embeddable terminal emulator library written in **FOL** targeting `x86_64-linux`. Following a Ghostty-inspired decoupled architecture, it splits terminal emulation into three composable tiers — a pure-FOL VT/OSC engine, a non-blocking PTY session manager, and a vendor-agnostic GPU/CPU renderer — with **zero window-system dependencies**.
 
 Host applications embed exactly the tier they need without pulling in Wayland, X11, XKB, KMS/DRM modesetting, `libseat`, `libudev`, or an embedded Lua runtime.
 

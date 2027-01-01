@@ -5,7 +5,7 @@ pro[] build(): non = {
     build.require_fol({ minimum = "0.11.1" });
     build.meta({
         name = "libterm",
-        version = "0.3.0",
+        version = "0.3.1",
         kind = "lib",
         description = "Embeddable terminal emulator library: VT/OSC engine, PTY session manager, and GPU/CPU renderer",
         license = "MIT",
@@ -15,37 +15,37 @@ pro[] build(): non = {
         alias = "libbuzz",
         source = "git",
         target = "git+https://github.com/fol-libs/libbuzz.git",
-        version = "tag:v0.2.0",
+        version = "tag:v0.2.1",
     });
     build.add_dep({
         alias = "libunic",
         source = "git",
         target = "git+https://github.com/fol-libs/libunic.git",
-        version = "tag:v0.1.0",
+        version = "tag:v0.1.1",
     });
     build.add_dep({
         alias = "libcolr",
         source = "git",
         target = "git+https://github.com/fol-libs/libcolr.git",
-        version = "tag:v0.1.0",
+        version = "tag:v0.1.1",
     });
     build.add_dep({
         alias = "libregx",
         source = "git",
         target = "git+https://github.com/fol-libs/libregx.git",
-        version = "tag:v0.2.0",
+        version = "tag:v0.2.1",
     });
     build.add_dep({
         alias = "libcode",
         source = "git",
         target = "git+https://github.com/fol-libs/libcode.git",
-        version = "tag:v0.1.0",
+        version = "tag:v0.1.1",
     });
     build.add_dep({
         alias = "libhash",
         source = "git",
         target = "git+https://github.com/fol-libs/libhash.git",
-        version = "tag:v0.2.0",
+        version = "tag:v0.2.1",
     });
     var graph = build.graph();
     var target = graph.standard_target();
